@@ -8,6 +8,7 @@
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@ericblade/quagga2@1.8.4/dist/quagga.min.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
     body {
@@ -150,7 +151,7 @@
                 </div>
               </div>
               <div class="flex items-center justify-between gap-1.5">
-                <div class="flex items-center gap-1.5">
+                <div class="flex items-center gap-1.5 flex-wrap">
                   <button id="btnCamTorch" type="button" class="hidden px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition">
                     <i data-lucide="flashlight" class="w-3.5 h-3.5"></i>
                     <span id="camTorchLabel">Đèn</span>
@@ -158,6 +159,10 @@
                   <button id="btnCamZoom" type="button" class="hidden px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition">
                     <i data-lucide="zoom-in" class="w-3.5 h-3.5"></i>
                     <span id="camZoomLabel">1x</span>
+                  </button>
+                  <button id="btnCamSwitch" type="button" class="hidden px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition">
+                    <i data-lucide="switch-camera" class="w-3.5 h-3.5"></i>
+                    <span id="camSwitchLabel">Đổi ống kính</span>
                   </button>
                 </div>
                 <button id="btnStopLiveCam" type="button" class="px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-600 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition">
@@ -1125,8 +1130,15 @@
       torchOn: false,
       zoomLevels: [1],
       zoomIndex: 0,
+      backDevices: [],
+      deviceIndex: 0,
+      lastQuaggaTryAt: 0,
       lastZxingTryAt: 0,
-      canvas: null
+      quaggaBusy: false,
+      canvas: null,
+      frameCount: 0,
+      candidateCode: '',
+      candidateHits: 0
     };
 
     function applyScannedBarcodeAndSearch(decodedText) {
@@ -1160,6 +1172,25 @@
       }
     }
 
+    async function refreshBackCamerasList_(currentDeviceId) {
+      const btnSwitch = document.getElementById('btnCamSwitch');
+      const lblSwitch = document.getElementById('camSwitchLabel');
+      if (btnSwitch) btnSwitch.classList.add('hidden');
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videos = devices.filter(d => d.kind === 'videoinput');
+        const backs = videos.filter(d => /back|rear|environment|sau|camera2 0|camera2 2/i.test(d.label || ''));
+        nativeCam.backDevices = backs.length >= 2 ? backs : (videos.length >= 2 ? videos : []);
+        if (nativeCam.backDevices.length >= 2 && btnSwitch) {
+          const idx = nativeCam.backDevices.findIndex(d => d.deviceId === currentDeviceId);
+          nativeCam.deviceIndex = idx >= 0 ? idx : 0;
+          if (lblSwitch) lblSwitch.textContent = `Cam ${nativeCam.deviceIndex + 1}/${nativeCam.backDevices.length}`;
+          btnSwitch.classList.remove('hidden');
+        }
+      } catch (_) {}
+    }
+
     function setupNativeCameraControls_(track) {
       const btnTorch = document.getElementById('btnCamTorch');
       const lblTorch = document.getElementById('camTorchLabel');
@@ -1175,7 +1206,6 @@
 
       try {
         const caps = track.getCapabilities();
-        // Bật tự động lấy nét liên tục cho mã vạch 1D sắc nét
         if (caps.focusMode && Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
           track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
         }
@@ -1222,6 +1252,71 @@
       } catch (_) {}
     }
 
+    function switchNativeCamera_() {
+      if (nativeCam.backDevices.length < 2) return;
+      nativeCam.deviceIndex = (nativeCam.deviceIndex + 1) % nativeCam.backDevices.length;
+      const nextDev = nativeCam.backDevices[nativeCam.deviceIndex];
+      stopCamera();
+      startCamera(nextDev.deviceId);
+    }
+
+    function decodeWithQuaggaCanvas_(canvas) {
+      return new Promise((resolve) => {
+        if (typeof Quagga === 'undefined' || !Quagga.decodeSingle) return resolve(null);
+        try {
+          const dataUrl = canvas.toDataURL('image/png');
+          Quagga.decodeSingle({
+            src: dataUrl,
+            numOfWorkers: 0,
+            locate: true,
+            inputStream: { size: Math.min(800, canvas.width) },
+            decoder: {
+              readers: [
+                'ean_reader',
+                'ean_8_reader',
+                'upc_reader',
+                'upc_e_reader',
+                'code_128_reader',
+                'code_39_reader',
+                'i2of5_reader'
+              ]
+            }
+          }, (result) => {
+            if (result && result.codeResult && result.codeResult.code) {
+              // Kiểm tra độ tin cậy lỗi giải mã để tránh đọc nhầm số rác
+              const errs = (result.codeResult.decodedCodes || [])
+                .map(x => x.error)
+                .filter(e => typeof e === 'number');
+              const avgErr = errs.length ? errs.reduce((a, b) => a + b, 0) / errs.length : 0;
+              if (avgErr < 0.22) {
+                return resolve(result.codeResult.code);
+              }
+            }
+            resolve(null);
+          });
+        } catch (_) {
+          resolve(null);
+        }
+      });
+    }
+
+    function grabCenterStripCanvas_(videoEl) {
+      if (!nativeCam.canvas) nativeCam.canvas = document.createElement('canvas');
+      const vw = videoEl.videoWidth;
+      const vh = videoEl.videoHeight;
+      const cropW = Math.round(vw * 0.9);
+      const cropH = Math.round(vh * 0.42);
+      const cropX = Math.floor((vw - cropW) / 2);
+      const cropY = Math.floor((vh - cropH) / 2);
+      const targetW = Math.min(800, cropW);
+      const targetH = Math.max(120, Math.round(targetW * (cropH / cropW)));
+      nativeCam.canvas.width = targetW;
+      nativeCam.canvas.height = targetH;
+      const ctx = nativeCam.canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(videoEl, cropX, cropY, cropW, cropH, 0, 0, targetW, targetH);
+      return nativeCam.canvas;
+    }
+
     function runNativeScanLoop_() {
       if (!state.cameraRunning || !nativeCam.stream) return;
       const videoEl = document.getElementById('nativeCamVideo');
@@ -1232,40 +1327,53 @@
 
       const scheduleNext = () => {
         if (state.cameraRunning && nativeCam.stream) {
-          nativeCam.loopTimer = setTimeout(runNativeScanLoop_, 90);
+          nativeCam.loopTimer = setTimeout(runNativeScanLoop_, 110);
         }
       };
 
-      const finishWithCode = (rawVal) => {
+      const finishWithCode = (rawVal, requireConfirm = false) => {
         const clean = String(rawVal || '').replace(/[\u00A0\s]+/g, '').trim();
-        if (!clean) return false;
+        if (!clean || clean.length < 6) return false;
+        if (requireConfirm) {
+          if (nativeCam.candidateCode === clean) {
+            nativeCam.candidateHits++;
+          } else {
+            nativeCam.candidateCode = clean;
+            nativeCam.candidateHits = 1;
+          }
+          if (nativeCam.candidateHits < 2) return false;
+        }
         stopCamera();
         applyScannedBarcodeAndSearch(clean);
         return true;
       };
 
-      const tryZxingFallbackFrame = async () => {
+      const runSoftwareEngines = async () => {
         const now = Date.now();
-        if (now - nativeCam.lastZxingTryAt < 650) return false;
-        nativeCam.lastZxingTryAt = now;
-        const reader = getZxingReader_();
-        if (!reader) return false;
-        try {
-          if (!nativeCam.canvas) nativeCam.canvas = document.createElement('canvas');
-          const vw = videoEl.videoWidth;
-          const vh = videoEl.videoHeight;
-          // Cắt dải ngang chính giữa khung hình để đọc mã vạch 1D nhanh & nét
-          const cropW = Math.round(vw * 0.88);
-          const cropH = Math.round(vh * 0.45);
-          const cropX = Math.floor((vw - cropW) / 2);
-          const cropY = Math.floor((vh - cropH) / 2);
-          nativeCam.canvas.width = Math.min(1000, cropW);
-          nativeCam.canvas.height = Math.round(nativeCam.canvas.width * (cropH / cropW));
-          const ctx = nativeCam.canvas.getContext('2d', { willReadFrequently: true });
-          ctx.drawImage(videoEl, cropX, cropY, cropW, cropH, 0, 0, nativeCam.canvas.width, nativeCam.canvas.height);
-          const res = await decodeWithZxingCanvas(nativeCam.canvas);
-          if (res) return finishWithCode(res);
-        } catch (_) {}
+        const stripCanvas = grabCenterStripCanvas_(videoEl);
+
+        // Engine A: Quagga2 chuyên trị mã vạch 1D (EAN-13/UPC/CODE128) — yêu cầu khớp 2 khung hình liên tiếp để chống đọc nhầm
+        if (!nativeCam.quaggaBusy && (now - nativeCam.lastQuaggaTryAt >= 260)) {
+          nativeCam.quaggaBusy = true;
+          nativeCam.lastQuaggaTryAt = now;
+          try {
+            const qCode = await decodeWithQuaggaCanvas_(stripCanvas);
+            if (qCode && finishWithCode(qCode, true)) {
+              nativeCam.quaggaBusy = false;
+              return true;
+            }
+          } catch (_) {}
+          nativeCam.quaggaBusy = false;
+        }
+
+        // Engine B: ZXing dự phòng
+        if (now - nativeCam.lastZxingTryAt >= 750) {
+          nativeCam.lastZxingTryAt = now;
+          try {
+            const zCode = await decodeWithZxingCanvas(stripCanvas);
+            if (zCode && finishWithCode(zCode, false)) return true;
+          } catch (_) {}
+        }
         return false;
       };
 
@@ -1274,49 +1382,46 @@
           .then(async (barcodes) => {
             if (!state.cameraRunning) return;
             if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
-              if (finishWithCode(barcodes[0].rawValue)) return;
+              if (finishWithCode(barcodes[0].rawValue, false)) return;
             }
-            const okZxing = await tryZxingFallbackFrame();
-            if (!okZxing) scheduleNext();
+            const okSw = await runSoftwareEngines();
+            if (!okSw) scheduleNext();
           })
           .catch(async () => {
-            const okZxing = await tryZxingFallbackFrame();
-            if (!okZxing) scheduleNext();
+            const okSw = await runSoftwareEngines();
+            if (!okSw) scheduleNext();
           });
       } else {
-        tryZxingFallbackFrame().then((ok) => {
+        runSoftwareEngines().then((ok) => {
           if (!ok) scheduleNext();
         });
       }
     }
 
-    async function startCamera() {
+    async function startCamera(preferredDeviceId) {
       if (state.cameraRunning) return;
 
       const nativeWrap = document.getElementById('nativeCamWrap');
       const videoEl = document.getElementById('nativeCamVideo');
+      const hintEl = document.getElementById('nativeCamHint');
       const canUseMedia = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && nativeWrap && videoEl);
 
       el.qrPlaceholder.classList.add('hidden');
       el.camStatusLabel.textContent = 'Đang mở camera HD...';
 
-      // Ưu tiên Engine 1: Camera HD trực tiếp + Native BarcodeDetector (cực nhạy với mã vạch 1D trên Android Chrome)
       if (canUseMedia) {
         try {
           const detector = await getNativeBarcodeDetector_();
+          const videoConstraint = preferredDeviceId
+            ? { deviceId: { exact: preferredDeviceId }, width: { ideal: 1920, min: 1280 }, height: { ideal: 1080, min: 720 } }
+            : { facingMode: { ideal: 'environment' }, width: { ideal: 1920, min: 1280 }, height: { ideal: 1080, min: 720 } };
+
           let stream = null;
           try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: {
-                facingMode: { ideal: 'environment' },
-                width: { ideal: 1920, min: 1280 },
-                height: { ideal: 1080, min: 720 }
-              },
-              audio: false
-            });
+            stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
           } catch (_) {
             stream = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: { ideal: 'environment' } },
+              video: preferredDeviceId ? { deviceId: { exact: preferredDeviceId } } : { facingMode: { ideal: 'environment' } },
               audio: false
             });
           }
@@ -1324,31 +1429,38 @@
           nativeCam.stream = stream;
           nativeCam.track = stream.getVideoTracks()[0] || null;
           nativeCam.detector = detector;
+          nativeCam.lastQuaggaTryAt = 0;
           nativeCam.lastZxingTryAt = 0;
+          nativeCam.quaggaBusy = false;
+          nativeCam.candidateCode = '';
+          nativeCam.candidateHits = 0;
 
           videoEl.srcObject = stream;
           await videoEl.play();
 
           setupNativeCameraControls_(nativeCam.track);
+          const settings = nativeCam.track && nativeCam.track.getSettings ? nativeCam.track.getSettings() : {};
+          await refreshBackCamerasList_(settings.deviceId || preferredDeviceId || '');
+
           el.qrReader.classList.add('hidden');
           nativeWrap.classList.remove('hidden');
 
           state.cameraRunning = true;
           el.camDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
-          el.camStatusLabel.textContent = detector
-            ? 'Đang quét Live (Native 1D/QR)...'
-            : 'Đang quét Live (ZXing HD)...';
+          const engineTag = detector ? 'Native + Quagga2 1D' : 'Quagga2 1D + ZXing';
+          const resTag = (settings.width && settings.height) ? `${settings.width}×${settings.height}` : 'HD';
+          el.camStatusLabel.textContent = `Quét Live (${engineTag})`;
+          if (hintEl) hintEl.textContent = `${engineTag} • ${resTag} — đưa mã ngang khung xanh`;
           if (el.btnToggleCamera) el.btnToggleCamera.textContent = 'Tắt Live';
           if (window.lucide) lucide.createIcons();
 
           runNativeScanLoop_();
           return;
         } catch (_) {
-          // Nếu lỗi mở trực tiếp, thử fallback sang Html5Qrcode bên dưới
+          // Fallback bên dưới
         }
       }
 
-      // Engine 2 Fallback: Html5Qrcode có cấu hình chuẩn 1D Barcode + BarcodeDetector
       if (typeof Html5Qrcode === 'undefined') {
         el.qrPlaceholder.classList.remove('hidden');
         showToast('Không mở được camera live. Hãy dùng nút Chụp ảnh!', true);
@@ -1356,28 +1468,12 @@
       }
 
       el.qrReader.classList.remove('hidden');
-      const formats = (typeof Html5QrcodeSupportedFormats !== 'undefined') ? [
-        Html5QrcodeSupportedFormats.EAN_13,
-        Html5QrcodeSupportedFormats.EAN_8,
-        Html5QrcodeSupportedFormats.UPC_A,
-        Html5QrcodeSupportedFormats.UPC_E,
-        Html5QrcodeSupportedFormats.CODE_128,
-        Html5QrcodeSupportedFormats.CODE_39,
-        Html5QrcodeSupportedFormats.ITF,
-        Html5QrcodeSupportedFormats.QR_CODE
-      ] : undefined;
-
       state.qrScanner = new Html5Qrcode('qrReader', {
-        formatsToSupport: formats,
         experimentalFeatures: { useBarCodeDetectorIfSupported: true }
       });
       state.qrScanner.start(
         { facingMode: 'environment' },
-        {
-          fps: 15,
-          qrbox: { width: 280, height: 110 },
-          videoConstraints: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
-        },
+        { fps: 15, qrbox: { width: 280, height: 110 } },
         (decodedText) => {
           stopCamera();
           applyScannedBarcodeAndSearch(decodedText);
@@ -1403,6 +1499,9 @@
 
     function stopCamera() {
       state.cameraRunning = false;
+      nativeCam.quaggaBusy = false;
+      nativeCam.candidateCode = '';
+      nativeCam.candidateHits = 0;
 
       if (nativeCam.loopTimer) {
         clearTimeout(nativeCam.loopTimer);
@@ -1581,6 +1680,9 @@
           }
         } catch (_) {}
       }
+
+      const quaggaRes = await decodeWithQuaggaCanvas_(canvas);
+      if (quaggaRes) return quaggaRes;
 
       const zxingRes = await decodeWithZxingCanvas(canvas);
       if (zxingRes) return zxingRes;
@@ -3796,6 +3898,8 @@
     const btnStopLiveCam = document.getElementById('btnStopLiveCam');
     if (btnCamTorch) btnCamTorch.addEventListener('click', toggleNativeTorch_);
     if (btnCamZoom) btnCamZoom.addEventListener('click', cycleNativeZoom_);
+    const btnCamSwitch = document.getElementById('btnCamSwitch');
+    if (btnCamSwitch) btnCamSwitch.addEventListener('click', switchNativeCamera_);
     if (btnStopLiveCam) btnStopLiveCam.addEventListener('click', stopCamera);
     if (el.btnStartBarcodeScan) el.btnStartBarcodeScan.addEventListener('click', () => startCamera());
     el.btnCapturePhotoBarcode.addEventListener('click', () => { setPhotoScanBanner('', 'info'); setPhotoPreview(''); el.barcodePhotoInput.click(); });
