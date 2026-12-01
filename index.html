@@ -152,17 +152,17 @@
               </div>
               <div class="flex items-center justify-between gap-1.5">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <button id="btnCamTorch" type="button" class="hidden px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition">
+                  <button id="btnCamTorch" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition">
                     <i data-lucide="flashlight" class="w-3.5 h-3.5"></i>
-                    <span id="camTorchLabel">Đèn</span>
+                    <span id="camTorchLabel">Đèn Flash</span>
                   </button>
-                  <button id="btnCamZoom" type="button" class="hidden px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition">
+                  <button id="btnCamZoom" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition">
                     <i data-lucide="zoom-in" class="w-3.5 h-3.5"></i>
                     <span id="camZoomLabel">1x</span>
                   </button>
-                  <button id="btnCamSwitch" type="button" class="hidden px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition">
+                  <button id="btnCamSwitch" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition">
                     <i data-lucide="switch-camera" class="w-3.5 h-3.5"></i>
-                    <span id="camSwitchLabel">Đổi ống kính</span>
+                    <span id="camSwitchLabel">Đổi cam</span>
                   </button>
                 </div>
                 <button id="btnStopLiveCam" type="button" class="px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-600 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition">
@@ -797,7 +797,7 @@
   <script>
     // ==================== CẤU HÌNH API CHO GITHUB PAGES ====================
     // Dán đường link Web App (dạng https://script.google.com/macros/s/.../exec) vào đây:
-    const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbxx_FPrZ7Rl8--HPiDazu-F18YuRjaWmHkrGrjTyKYpwRsqkcSZQ89vzggbfMchgQfg5Q/exec';
+    const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbz-Jcv3pEorkYq5VZ6AetdRxeN_7k6pxEYgt8dHPc9mg_uCXT36b2WSS3nbtgOqmogwyA/exec';
 
     // Cầu nối tự động: nếu chạy ngoài Google Apps Script (GitHub Pages) thì dùng fetch() thay cho google.script.run
     if (typeof google === 'undefined' || !google.script || !google.script.run) {
@@ -1173,35 +1173,45 @@
     }
 
     async function refreshBackCamerasList_(currentDeviceId) {
-      const btnSwitch = document.getElementById('btnCamSwitch');
       const lblSwitch = document.getElementById('camSwitchLabel');
-      if (btnSwitch) btnSwitch.classList.add('hidden');
       if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const videos = devices.filter(d => d.kind === 'videoinput');
         const backs = videos.filter(d => /back|rear|environment|sau|camera2 0|camera2 2/i.test(d.label || ''));
-        nativeCam.backDevices = backs.length >= 2 ? backs : (videos.length >= 2 ? videos : []);
-        if (nativeCam.backDevices.length >= 2 && btnSwitch) {
+        nativeCam.backDevices = backs.length >= 2 ? backs : videos;
+        if (nativeCam.backDevices.length >= 1) {
           const idx = nativeCam.backDevices.findIndex(d => d.deviceId === currentDeviceId);
           nativeCam.deviceIndex = idx >= 0 ? idx : 0;
-          if (lblSwitch) lblSwitch.textContent = `Cam ${nativeCam.deviceIndex + 1}/${nativeCam.backDevices.length}`;
-          btnSwitch.classList.remove('hidden');
+          if (lblSwitch) {
+            lblSwitch.textContent = nativeCam.backDevices.length >= 2
+              ? `Cam ${nativeCam.deviceIndex + 1}/${nativeCam.backDevices.length}`
+              : 'Đổi cam';
+          }
         }
       } catch (_) {}
     }
 
-    function setupNativeCameraControls_(track) {
+    function updateTorchButtonUI_(isOn) {
       const btnTorch = document.getElementById('btnCamTorch');
       const lblTorch = document.getElementById('camTorchLabel');
-      const btnZoom = document.getElementById('btnCamZoom');
+      if (lblTorch) lblTorch.textContent = isOn ? 'Tắt đèn' : 'Đèn Flash';
+      if (btnTorch) {
+        if (isOn) {
+          btnTorch.className = 'px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-300 text-[11px] font-bold inline-flex items-center gap-1 shadow-sm transition';
+        } else {
+          btnTorch.className = 'px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition';
+        }
+      }
+    }
+
+    function setupNativeCameraControls_(track) {
       const lblZoom = document.getElementById('camZoomLabel');
       nativeCam.torchOn = false;
-      nativeCam.zoomLevels = [1];
+      nativeCam.zoomLevels = [1, 1.5, 2.0];
       nativeCam.zoomIndex = 0;
-
-      if (btnTorch) btnTorch.classList.add('hidden');
-      if (btnZoom) btnZoom.classList.add('hidden');
+      updateTorchButtonUI_(false);
+      if (lblZoom) lblZoom.textContent = '1x';
       if (!track || typeof track.getCapabilities !== 'function') return;
 
       try {
@@ -1209,11 +1219,7 @@
         if (caps.focusMode && Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
           track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
         }
-        if (caps.torch && btnTorch) {
-          btnTorch.classList.remove('hidden');
-          if (lblTorch) lblTorch.textContent = 'Đèn';
-        }
-        if (caps.zoom && typeof caps.zoom.max === 'number' && caps.zoom.max > 1.2 && btnZoom) {
+        if (caps.zoom && typeof caps.zoom.max === 'number' && caps.zoom.max > 1.2) {
           const minZ = Math.max(1, caps.zoom.min || 1);
           const maxZ = Math.min(3, caps.zoom.max);
           const levels = [Number(minZ.toFixed(1))];
@@ -1223,37 +1229,56 @@
           nativeCam.zoomLevels = levels;
           nativeCam.zoomIndex = 0;
           if (lblZoom) lblZoom.textContent = `${levels[0]}x`;
-          btnZoom.classList.remove('hidden');
         }
       } catch (_) {}
     }
 
     async function toggleNativeTorch_() {
-      if (!nativeCam.track) return;
+      if (!nativeCam.track) {
+        showToast('Hãy mở camera trước khi bật đèn flash.', true);
+        return;
+      }
       const next = !nativeCam.torchOn;
       try {
         await nativeCam.track.applyConstraints({ advanced: [{ torch: next }] });
         nativeCam.torchOn = next;
-        const lblTorch = document.getElementById('camTorchLabel');
-        if (lblTorch) lblTorch.textContent = next ? 'Tắt đèn' : 'Đèn';
+        updateTorchButtonUI_(next);
       } catch (_) {
-        showToast('Thiết bị không hỗ trợ bật đèn flash khi quét.', true);
+        try {
+          await nativeCam.track.applyConstraints({ torch: next });
+          nativeCam.torchOn = next;
+          updateTorchButtonUI_(next);
+        } catch (__) {
+          showToast('Ống kính này không có đèn flash — thử bấm "Đổi cam" sang ống kính chính!', true);
+        }
       }
     }
 
     async function cycleNativeZoom_() {
-      if (!nativeCam.track || nativeCam.zoomLevels.length <= 1) return;
+      if (!nativeCam.track) return;
       nativeCam.zoomIndex = (nativeCam.zoomIndex + 1) % nativeCam.zoomLevels.length;
       const z = nativeCam.zoomLevels[nativeCam.zoomIndex];
+      const lblZoom = document.getElementById('camZoomLabel');
+      const videoEl = document.getElementById('nativeCamVideo');
       try {
         await nativeCam.track.applyConstraints({ advanced: [{ zoom: z }] });
-        const lblZoom = document.getElementById('camZoomLabel');
+        if (videoEl) videoEl.style.transform = '';
         if (lblZoom) lblZoom.textContent = `${z}x`;
-      } catch (_) {}
+      } catch (_) {
+        // Fallback zoom khung nhìn nếu phần cứng không báo capabilities.zoom
+        if (videoEl) {
+          videoEl.style.transformOrigin = 'center center';
+          videoEl.style.transform = z > 1 ? `scale(${z})` : '';
+        }
+        if (lblZoom) lblZoom.textContent = `${z}x`;
+      }
     }
 
     function switchNativeCamera_() {
-      if (nativeCam.backDevices.length < 2) return;
+      if (nativeCam.backDevices.length < 2) {
+        showToast('Chỉ tìm thấy 1 camera khả dụng trên trình duyệt.', true);
+        return;
+      }
       nativeCam.deviceIndex = (nativeCam.deviceIndex + 1) % nativeCam.backDevices.length;
       const nextDev = nativeCam.backDevices[nativeCam.deviceIndex];
       stopCamera();
