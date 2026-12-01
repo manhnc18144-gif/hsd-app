@@ -48,6 +48,11 @@
       text-decoration-color: #dc2626;
       text-decoration-thickness: 2px;
     }
+      .field-jump-ring {
+      border-color: #1a73e8 !important;
+      background-color: #ffffff !important;
+      box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.25) !important;
+    }
   </style>
 </head>
 <body class="min-h-screen flex justify-center">
@@ -3727,8 +3732,31 @@
     el.btnErrorRescan.addEventListener('click', () => { el.barcodeErrorBox.classList.add('hidden'); el.barcodeInput.value = ''; el.btnClearBarcode.classList.add('hidden'); el.barcodePhotoInput.click(); });
     el.btnErrorEdit.addEventListener('click', () => { el.barcodeErrorBox.classList.add('hidden'); el.barcodeInput.focus(); el.barcodeInput.select(); });
 
+    function clearFieldJumpHighlights_() {
+      document.querySelectorAll('.field-jump-ring').forEach(node => {
+        node.classList.remove('field-jump-ring');
+      });
+    }
+
+    function highlightTargetField_(fieldEl) {
+      if (!fieldEl) return;
+      clearFieldJumpHighlights_();
+      fieldEl.classList.add('field-jump-ring');
+      const cleanup = () => {
+        fieldEl.classList.remove('field-jump-ring');
+        fieldEl.removeEventListener('blur', cleanup);
+      };
+      fieldEl.addEventListener('blur', cleanup);
+      setTimeout(() => {
+        if (document.activeElement !== fieldEl) {
+          fieldEl.classList.remove('field-jump-ring');
+        }
+      }, 2600);
+    }
+
     function focusAndScrollField_(fieldEl, selectAll = false) {
       if (!fieldEl) return;
+      highlightTargetField_(fieldEl);
       fieldEl.focus();
       if (selectAll && typeof fieldEl.select === 'function') {
         try { fieldEl.select(); } catch (_) {}
@@ -3855,6 +3883,8 @@
     });
     document.querySelectorAll('.ret-preset-btn').forEach(btn => {
       btn.addEventListener('click', () => {
+        document.querySelectorAll('.ret-preset-btn').forEach(b => b.classList.remove('ring-2', 'ring-[#1a73e8]'));
+        btn.classList.add('ring-2', 'ring-[#1a73e8]');
         el.returnDaysInput.value = btn.dataset.retDays;
         el.formErrorAlert.classList.add('hidden');
         updateHsdAndReturnPreview();
@@ -4016,6 +4046,7 @@
           el.hsdForm.requestSubmit();
         }
       });
+      el.categorySelect.addEventListener('focus', () => highlightTargetField_(el.categorySelect));
       el.categorySelect.addEventListener('change', () => {
         const chosen = el.categorySelect.value.trim();
         if (chosen) {
