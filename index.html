@@ -48,7 +48,8 @@
       text-decoration-color: #dc2626;
       text-decoration-thickness: 2px;
     }
-      .field-jump-ring {
+    .field-jump-ring {
+      border-width: 2.5px !important;
       border-color: #1a73e8 !important;
       background-color: #ffffff !important;
       box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.25) !important;
@@ -3748,10 +3749,8 @@
       };
       fieldEl.addEventListener('blur', cleanup);
       setTimeout(() => {
-        if (document.activeElement !== fieldEl) {
-          fieldEl.classList.remove('field-jump-ring');
-        }
-      }, 2600);
+        fieldEl.classList.remove('field-jump-ring');
+      }, 4500);
     }
 
     function focusAndScrollField_(fieldEl, selectAll = false) {
@@ -3842,7 +3841,9 @@
         el.returnDaysInput.focus();
       });
     }
+    el.returnDaysInput.addEventListener('click', () => highlightTargetField_(el.returnDaysInput));
     el.returnDaysInput.addEventListener('focus', () => {
+      highlightTargetField_(el.returnDaysInput);
       setTimeout(() => { try { el.returnDaysInput.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) {} }, 180);
     });
     el.hsdInput.addEventListener('focus', () => {
@@ -3871,12 +3872,7 @@
       if (e.key === 'Enter') {
         e.preventDefault();
         if (!ensureValidHsdOrFocus_()) return;
-        const chosenCat = el.categorySelect ? el.categorySelect.value.trim() : '';
-        const validCatExists = chosenCat !== '' && (state.categories || []).some(c => String(c).trim().toLowerCase() === chosenCat.toLowerCase());
-        if (!validCatExists) {
-          focusAndScrollField_(el.categorySelect, false);
-          try { if (typeof el.categorySelect.showPicker === 'function') el.categorySelect.showPicker(); } catch (_) {}
-        } else {
+        if (el.categorySelect) {
           focusAndScrollField_(el.categorySelect, false);
         }
       }
@@ -3888,9 +3884,9 @@
         el.returnDaysInput.value = btn.dataset.retDays;
         el.formErrorAlert.classList.add('hidden');
         updateHsdAndReturnPreview();
+        highlightTargetField_(el.returnDaysInput);
         if (el.categorySelect) {
           focusAndScrollField_(el.categorySelect, false);
-          try { if (typeof el.categorySelect.showPicker === 'function') el.categorySelect.showPicker(); } catch (_) {}
         }
       });
     });
