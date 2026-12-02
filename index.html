@@ -48,8 +48,7 @@
       text-decoration-color: #dc2626;
       text-decoration-thickness: 2px;
     }
-    .field-jump-ring {
-      border-width: 2.5px !important;
+      .field-jump-ring {
       border-color: #1a73e8 !important;
       background-color: #ffffff !important;
       box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.25) !important;
@@ -81,6 +80,9 @@
         </button>
         <button id="btnSync" type="button" class="p-1.5 rounded-full hover:bg-white/15 transition" title="Tải lại từ Google Sheets">
           <i id="syncIcon" data-lucide="refresh-cw" class="w-4 h-4"></i>
+        </button>
+        <button id="btnLogout" type="button" class="hidden p-1.5 rounded-full hover:bg-rose-500/80 transition" title="Đăng xuất tài khoản">
+          <i data-lucide="log-out" class="w-4 h-4"></i>
         </button>
       </div>
     </header>
@@ -774,6 +776,50 @@
       </div>
     </div>
 
+    <!-- Màn hình Đăng nhập đầu tiên -->
+    <div id="authOverlay" class="fixed inset-0 bg-slate-900/95 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+      <div class="bg-white w-full max-w-[390px] rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="as-primary text-white px-5 py-5 text-center space-y-1.5">
+          <div class="w-12 h-12 rounded-2xl bg-white/15 flex items-center justify-center mx-auto">
+            <i data-lucide="shield-check" class="w-6 h-6 text-white"></i>
+          </div>
+          <h2 class="text-base font-bold">Đăng nhập Quản lý HSD</h2>
+          <p class="text-[11px] text-blue-100">Mỗi tài khoản có dữ liệu &amp; lịch theo dõi riêng</p>
+        </div>
+
+        <form id="loginForm" class="p-5 space-y-3.5" novalidate>
+          <div class="space-y-1">
+            <label for="loginUsernameInput" class="block text-xs font-semibold text-slate-700">Tên đăng nhập (Display_Name)</label>
+            <div class="relative flex items-center">
+              <i data-lucide="user" class="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none"></i>
+              <input id="loginUsernameInput" type="text" autocomplete="username" placeholder="VD: manh" class="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+            </div>
+          </div>
+
+          <div class="space-y-1">
+            <label for="loginPasswordInput" class="block text-xs font-semibold text-slate-700">Mật khẩu</label>
+            <div class="relative flex items-center">
+              <i data-lucide="lock" class="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none"></i>
+              <input id="loginPasswordInput" type="password" autocomplete="current-password" placeholder="Nhập mật khẩu..." class="w-full pl-9 pr-10 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+              <button id="btnToggleLoginPwd" type="button" class="absolute right-2.5 p-1 text-slate-400 hover:text-slate-600" title="Hiện/ẩn mật khẩu">
+                <i id="loginPwdEyeIcon" data-lucide="eye" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <div id="loginErrorBox" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs px-3 py-2 rounded-xl flex items-center gap-2">
+            <i data-lucide="alert-circle" class="w-4 h-4 shrink-0"></i>
+            <span id="loginErrorText"></span>
+          </div>
+
+          <button id="btnLoginSubmit" type="submit" class="w-full as-primary as-primary-hover text-white font-semibold text-sm py-3 rounded-xl shadow-md flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-60">
+            <i data-lucide="log-in" class="w-4 h-4"></i>
+            <span id="btnLoginLabel">Đăng nhập</span>
+          </button>
+        </form>
+      </div>
+    </div>
+
     <!-- Toast -->
     <div id="toast" class="pointer-events-none opacity-0 translate-y-2 transition-all duration-200 fixed bottom-16 left-1/2 -translate-x-1/2 w-[90%] max-w-[400px] bg-slate-900/95 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 z-30">
       <i id="toastIcon" data-lucide="check-circle" class="w-4 h-4 text-emerald-400 shrink-0"></i>
@@ -787,7 +833,24 @@
     // Dán đường link Web App (dạng https://script.google.com/macros/s/.../exec) vào đây:
     const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbxx_FPrZ7Rl8--HPiDazu-F18YuRjaWmHkrGrjTyKYpwRsqkcSZQ89vzggbfMchgQfg5Q/exec';
 
-    // Cầu nối tự động: nếu chạy ngoài Google Apps Script (GitHub Pages) thì dùng fetch() thay cho google.script.run
+    // Quản lý phiên đăng nhập trên trình duyệt
+    const AUTH_SESSION_KEY = 'hsd_auth_session_v1';
+    function getSavedAuthSession_() {
+      try {
+        const raw = localStorage.getItem(AUTH_SESSION_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        return null;
+      }
+    }
+    function saveAuthSession_(sessionObj) {
+      try {
+        if (sessionObj) localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(sessionObj));
+        else localStorage.removeItem(AUTH_SESSION_KEY);
+      } catch (_) {}
+    }
+
+    // Cầu nối tự động: gửi kèm token đăng nhập trong mọi request tới Apps Script
     if (typeof google === 'undefined' || !google.script || !google.script.run) {
       function createGasRunner(successCb, failureCb) {
         return new Proxy({}, {
@@ -800,16 +863,25 @@
                 if (failureCb) failureCb(err);
                 return;
               }
+              const session = getSavedAuthSession_();
               fetch(GAS_API_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({ action: prop, args: args })
+                body: JSON.stringify({
+                  action: prop,
+                  token: session && session.token ? session.token : '',
+                  args: args
+                })
               })
                 .then(r => {
                   if (!r.ok) throw new Error('HTTP ' + r.status + ' khi gọi Apps Script');
                   return r.json();
                 })
                 .then(res => {
+                  if (res && res.unauthorized) {
+                    handleForceLogout_('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
+                    return;
+                  }
                   if (res && res.ok) {
                     if (successCb) successCb(res.data);
                   } else {
@@ -844,7 +916,7 @@
       activeTab: 'scan',
       scanStep: 'barcode',
       selectedProduct: null,
-      lastSelectedCategory: (function() { try { return localStorage.getItem('hsd_last_category') || ''; } catch (_) { return ''; } })(),
+      lastSelectedCategory: (function() { try { return localStorage.getItem(('hsd_last_cat_' + ((getSavedAuthSession_() && getSavedAuthSession_().userId) || 'guest'))) || ''; } catch (_) { return ''; } })(),
       shelfLifeUnit: 'day',
       soundOn: true,
       saving: false,
@@ -1605,7 +1677,11 @@
     }
 
     // ==================== DATA SYNC & CLIENT CACHE ====================
-    const LOCAL_CATALOG_CACHE_KEY = 'hsd_master_catalog_v1';
+    function getUserCatalogCacheKey_() {
+      const s = getSavedAuthSession_();
+      const uid = (s && s.userId) ? s.userId : 'guest';
+      return 'hsd_master_catalog_v2_' + uid;
+    }
     const LOCAL_CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
     function saveLocalCatalogCache_(products, categories, masterInfo) {
@@ -1619,7 +1695,7 @@
           returnDays: p.returnDays !== undefined ? p.returnDays : null,
           fromMaster: Boolean(p.fromMaster)
         }));
-        localStorage.setItem(LOCAL_CATALOG_CACHE_KEY, JSON.stringify({
+        localStorage.setItem(getUserCatalogCacheKey_(), JSON.stringify({
           savedAt: Date.now(),
           products: slimProducts,
           categories: Array.isArray(categories) ? categories : [],
@@ -1630,7 +1706,7 @@
 
     function loadLocalCatalogCache_(allowStale = true) {
       try {
-        const raw = localStorage.getItem(LOCAL_CATALOG_CACHE_KEY);
+        const raw = localStorage.getItem(getUserCatalogCacheKey_());
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (!parsed || !Array.isArray(parsed.products)) return null;
@@ -1948,7 +2024,10 @@
         el.viewScan.classList.remove('hidden');
         if (state.scanStep === 'barcode') {
           el.headerTitle.textContent = 'Quét Barcode';
-          el.headerSubtitle.textContent = 'Bước 1: Chụp ảnh hoặc nhập mã sản phẩm';
+          const _curS = getSavedAuthSession_();
+          el.headerSubtitle.textContent = (_curS && _curS.displayName)
+            ? `${_curS.displayName} • Quét hoặc nhập mã`
+            : 'Bước 1: Chụp ảnh hoặc nhập mã sản phẩm';
           el.headerLeftIcon.setAttribute('data-lucide', 'scan-barcode');
           el.step1Pill.className = 'flex items-center gap-1.5 font-semibold text-[#1a73e8]';
           el.step1Pill.querySelector('span').className = 'w-5 h-5 rounded-full bg-[#1a73e8] text-white flex items-center justify-center text-[10px]';
@@ -2752,7 +2831,7 @@
       saveLocalCatalogCache_(state.products, state.categories, state.masterInfo);
 
       state.lastSelectedCategory = payload.category;
-      try { localStorage.setItem('hsd_last_category', payload.category); } catch (_) {}
+      try { localStorage.setItem(('hsd_last_cat_' + ((getSavedAuthSession_() && getSavedAuthSession_().userId) || 'guest')), payload.category); } catch (_) {}
 
       state.selectedProduct = null;
       state.scanStep = 'barcode';
@@ -3667,7 +3746,7 @@
         state.categories = [rawName].concat(state.categories || []);
       }
       state.lastSelectedCategory = rawName;
-      try { localStorage.setItem('hsd_last_category', rawName); } catch (_) {}
+      try { localStorage.setItem(('hsd_last_cat_' + ((getSavedAuthSession_() && getSavedAuthSession_().userId) || 'guest')), rawName); } catch (_) {}
       setCategorySelectError(false);
       el.formErrorAlert.classList.add('hidden');
       if (state.selectedProduct) {
@@ -3749,8 +3828,10 @@
       };
       fieldEl.addEventListener('blur', cleanup);
       setTimeout(() => {
-        fieldEl.classList.remove('field-jump-ring');
-      }, 4500);
+        if (document.activeElement !== fieldEl) {
+          fieldEl.classList.remove('field-jump-ring');
+        }
+      }, 2600);
     }
 
     function focusAndScrollField_(fieldEl, selectAll = false) {
@@ -3841,9 +3922,7 @@
         el.returnDaysInput.focus();
       });
     }
-    el.returnDaysInput.addEventListener('click', () => highlightTargetField_(el.returnDaysInput));
     el.returnDaysInput.addEventListener('focus', () => {
-      highlightTargetField_(el.returnDaysInput);
       setTimeout(() => { try { el.returnDaysInput.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) {} }, 180);
     });
     el.hsdInput.addEventListener('focus', () => {
@@ -3872,7 +3951,12 @@
       if (e.key === 'Enter') {
         e.preventDefault();
         if (!ensureValidHsdOrFocus_()) return;
-        if (el.categorySelect) {
+        const chosenCat = el.categorySelect ? el.categorySelect.value.trim() : '';
+        const validCatExists = chosenCat !== '' && (state.categories || []).some(c => String(c).trim().toLowerCase() === chosenCat.toLowerCase());
+        if (!validCatExists) {
+          focusAndScrollField_(el.categorySelect, false);
+          try { if (typeof el.categorySelect.showPicker === 'function') el.categorySelect.showPicker(); } catch (_) {}
+        } else {
           focusAndScrollField_(el.categorySelect, false);
         }
       }
@@ -3884,9 +3968,9 @@
         el.returnDaysInput.value = btn.dataset.retDays;
         el.formErrorAlert.classList.add('hidden');
         updateHsdAndReturnPreview();
-        highlightTargetField_(el.returnDaysInput);
         if (el.categorySelect) {
           focusAndScrollField_(el.categorySelect, false);
+          try { if (typeof el.categorySelect.showPicker === 'function') el.categorySelect.showPicker(); } catch (_) {}
         }
       });
     });
@@ -4049,7 +4133,7 @@
           setCategorySelectError(false);
           el.formErrorAlert.classList.add('hidden');
           state.lastSelectedCategory = chosen;
-          try { localStorage.setItem('hsd_last_category', chosen); } catch (_) {}
+          try { localStorage.setItem(('hsd_last_cat_' + ((getSavedAuthSession_() && getSavedAuthSession_().userId) || 'guest')), chosen); } catch (_) {}
         }
         if (state.selectedProduct) state.selectedProduct.category = chosen;
         el.formProductCategory.textContent = chosen || 'Chưa chọn danh mục';
@@ -4164,8 +4248,123 @@
       });
     }
 
+    // ==================== XỬ LÝ ĐĂNG NHẬP / ĐĂNG XUẤT ====================
+    const authEl = {
+      overlay: document.getElementById('authOverlay'),
+      form: document.getElementById('loginForm'),
+      username: document.getElementById('loginUsernameInput'),
+      password: document.getElementById('loginPasswordInput'),
+      btnTogglePwd: document.getElementById('btnToggleLoginPwd'),
+      pwdEyeIcon: document.getElementById('loginPwdEyeIcon'),
+      errBox: document.getElementById('loginErrorBox'),
+      errText: document.getElementById('loginErrorText'),
+      btnSubmit: document.getElementById('btnLoginSubmit'),
+      btnLabel: document.getElementById('btnLoginLabel'),
+      btnLogout: document.getElementById('btnLogout')
+    };
+
+    function showAuthOverlay_(errorMsg) {
+      stopCamera();
+      if (authEl.overlay) authEl.overlay.classList.remove('hidden');
+      if (authEl.btnLogout) authEl.btnLogout.classList.add('hidden');
+      if (errorMsg && authEl.errBox && authEl.errText) {
+        authEl.errText.textContent = errorMsg;
+        authEl.errBox.classList.remove('hidden');
+      } else if (authEl.errBox) {
+        authEl.errBox.classList.add('hidden');
+      }
+      if (window.lucide) lucide.createIcons();
+      setTimeout(() => { if (authEl.username) authEl.username.focus(); }, 80);
+    }
+
+    function hideAuthOverlay_(sessionObj) {
+      if (authEl.overlay) authEl.overlay.classList.add('hidden');
+      if (authEl.btnLogout) authEl.btnLogout.classList.remove('hidden');
+      if (sessionObj && sessionObj.displayName) {
+        el.headerSubtitle.textContent = `${sessionObj.displayName} • Đang tải dữ liệu...`;
+      }
+    }
+
+    function handleForceLogout_(msg) {
+      saveAuthSession_(null);
+      state.products = [];
+      state.history = [];
+      state.calendarEvents = [];
+      state.categories = [];
+      state.selectedProduct = null;
+      state.scanStep = 'barcode';
+      showAuthOverlay_(msg || '');
+    }
+
+    if (authEl.btnTogglePwd && authEl.password) {
+      authEl.btnTogglePwd.addEventListener('click', () => {
+        const isPwd = authEl.password.type === 'password';
+        authEl.password.type = isPwd ? 'text' : 'password';
+        if (authEl.pwdEyeIcon) {
+          authEl.pwdEyeIcon.setAttribute('data-lucide', isPwd ? 'eye-off' : 'eye');
+          if (window.lucide) lucide.createIcons();
+        }
+      });
+    }
+
+    if (authEl.form) {
+      authEl.form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const u = (authEl.username.value || '').trim();
+        const p = (authEl.password.value || '').trim();
+        if (!u || !p) {
+          showAuthOverlay_('Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.');
+          return;
+        }
+        authEl.errBox.classList.add('hidden');
+        authEl.btnSubmit.disabled = true;
+        authEl.btnLabel.textContent = 'Đang kiểm tra...';
+
+        google.script.run
+          .withSuccessHandler((res) => {
+            authEl.btnSubmit.disabled = false;
+            authEl.btnLabel.textContent = 'Đăng nhập';
+            if (res && res.ok && res.session) {
+              saveAuthSession_(res.session);
+              authEl.password.value = '';
+              state.lastSelectedCategory = (function() { try { return localStorage.getItem('hsd_last_cat_' + res.session.userId) || ''; } catch (_) { return ''; } })();
+              hideAuthOverlay_(res.session);
+              showToast(`Xin chào ${res.session.displayName}!`);
+              loadFromSheets(false);
+            } else {
+              playBeep('error');
+              showAuthOverlay_((res && res.message) || 'Sai tên đăng nhập hoặc mật khẩu.');
+            }
+          })
+          .withFailureHandler((err) => {
+            authEl.btnSubmit.disabled = false;
+            authEl.btnLabel.textContent = 'Đăng nhập';
+            playBeep('error');
+            showAuthOverlay_((err && err.message) || 'Lỗi kết nối máy chủ đăng nhập.');
+          })
+          .loginUser(u, p);
+      });
+    }
+
+    if (authEl.btnLogout) {
+      authEl.btnLogout.addEventListener('click', () => {
+        const cur = getSavedAuthSession_();
+        if (cur && cur.token) {
+          google.script.run.withSuccessHandler(() => {}).withFailureHandler(() => {}).logoutUser(cur.token);
+        }
+        handleForceLogout_('');
+        showToast('Đã đăng xuất tài khoản');
+      });
+    }
+
     if (window.lucide) lucide.createIcons();
-    loadFromSheets(false);
+    const initialSession = getSavedAuthSession_();
+    if (initialSession && initialSession.token) {
+      hideAuthOverlay_(initialSession);
+      loadFromSheets(false);
+    } else {
+      showAuthOverlay_('');
+    }
   </script>
 </body>
 </html>
