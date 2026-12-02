@@ -776,23 +776,34 @@
       </div>
     </div>
 
-    <!-- Màn hình Đăng nhập đầu tiên -->
-    <div id="authOverlay" class="fixed inset-0 bg-slate-900/95 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-      <div class="bg-white w-full max-w-[390px] rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
-        <div class="as-primary text-white px-5 py-5 text-center space-y-1.5">
-          <div class="w-12 h-12 rounded-2xl bg-white/15 flex items-center justify-center mx-auto">
+    <!-- Màn hình Đăng nhập / Đăng ký đầu tiên -->
+    <div id="authOverlay" class="fixed inset-0 bg-slate-900/95 backdrop-blur-xs z-50 flex items-center justify-center p-4 overflow-y-auto">
+      <div class="bg-white w-full max-w-[390px] rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-auto">
+        <div class="as-primary text-white px-5 py-4 text-center space-y-1">
+          <div class="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center mx-auto">
             <i data-lucide="shield-check" class="w-6 h-6 text-white"></i>
           </div>
-          <h2 class="text-base font-bold">Đăng nhập Quản lý HSD</h2>
+          <h2 class="text-base font-bold">Quản lý HSD &amp; Xuất trả</h2>
           <p class="text-[11px] text-blue-100">Mỗi tài khoản có dữ liệu &amp; lịch theo dõi riêng</p>
         </div>
 
+        <!-- Tab chuyển Đăng nhập / Đăng ký -->
+        <div class="grid grid-cols-2 border-b border-slate-200 bg-slate-50 p-1 gap-1">
+          <button id="tabAuthLogin" type="button" class="py-2 rounded-xl text-xs font-bold bg-white text-[#1a73e8] shadow-xs transition">
+            Đăng nhập
+          </button>
+          <button id="tabAuthRegister" type="button" class="py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 transition">
+            Đăng ký mới
+          </button>
+        </div>
+
+        <!-- FORM ĐĂNG NHẬP -->
         <form id="loginForm" class="p-5 space-y-3.5" novalidate>
           <div class="space-y-1">
             <label for="loginUsernameInput" class="block text-xs font-semibold text-slate-700">Tên đăng nhập (Display_Name)</label>
             <div class="relative flex items-center">
               <i data-lucide="user" class="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none"></i>
-              <input id="loginUsernameInput" type="text" autocomplete="username" placeholder="VD: manh" class="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+              <input id="loginUsernameInput" type="text" autocomplete="username" placeholder="Nhập tên đăng nhập..." class="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
             </div>
           </div>
 
@@ -815,6 +826,47 @@
           <button id="btnLoginSubmit" type="submit" class="w-full as-primary as-primary-hover text-white font-semibold text-sm py-3 rounded-xl shadow-md flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-60">
             <i data-lucide="log-in" class="w-4 h-4"></i>
             <span id="btnLoginLabel">Đăng nhập</span>
+          </button>
+        </form>
+
+        <!-- FORM ĐĂNG KÝ TÀI KHOẢN MỚI -->
+        <form id="registerForm" class="hidden p-5 space-y-3" novalidate>
+          <div class="space-y-1">
+            <label for="regUsernameInput" class="block text-xs font-semibold text-slate-700">Tên đăng nhập (Display_Name) <span class="text-rose-500">*</span></label>
+            <div class="relative flex items-center">
+              <i data-lucide="user-plus" class="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none"></i>
+              <input id="regUsernameInput" type="text" autocomplete="off" placeholder="VD: manh, kho_toi..." class="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+            </div>
+            <p class="text-[10px] text-slate-500">Không được trùng với tên đăng nhập đã có. Mã <strong>User_ID</strong> sẽ tự động tạo ngẫu nhiên.</p>
+          </div>
+
+          <div class="space-y-1">
+            <label for="regPasswordInput" class="block text-xs font-semibold text-slate-700">Mật khẩu <span class="text-rose-500">*</span></label>
+            <div class="relative flex items-center">
+              <i data-lucide="lock" class="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none"></i>
+              <input id="regPasswordInput" type="password" autocomplete="new-password" placeholder="Tối thiểu 4 ký tự..." class="w-full pl-9 pr-10 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+              <button id="btnToggleRegPwd" type="button" class="absolute right-2.5 p-1 text-slate-400 hover:text-slate-600" title="Hiện/ẩn mật khẩu">
+                <i id="regPwdEyeIcon" data-lucide="eye" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="space-y-1">
+            <label for="regPasswordConfirmInput" class="block text-xs font-semibold text-slate-700">Nhập lại mật khẩu <span class="text-rose-500">*</span></label>
+            <div class="relative flex items-center">
+              <i data-lucide="check-circle-2" class="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none"></i>
+              <input id="regPasswordConfirmInput" type="password" autocomplete="new-password" placeholder="Nhập lại mật khẩu..." class="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+            </div>
+          </div>
+
+          <div id="registerErrorBox" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs px-3 py-2 rounded-xl flex items-center gap-2">
+            <i data-lucide="alert-circle" class="w-4 h-4 shrink-0"></i>
+            <span id="registerErrorText"></span>
+          </div>
+
+          <button id="btnRegisterSubmit" type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm py-3 rounded-xl shadow-md flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-60">
+            <i data-lucide="sparkles" class="w-4 h-4"></i>
+            <span id="btnRegisterLabel">Tạo tài khoản &amp; Vào app</span>
           </button>
         </form>
       </div>
@@ -2026,7 +2078,7 @@
           el.headerTitle.textContent = 'Quét Barcode';
           const _curS = getSavedAuthSession_();
           el.headerSubtitle.textContent = (_curS && _curS.displayName)
-            ? `${_curS.displayName} • Quét hoặc nhập mã`
+            ? `${_curS.displayName} (${_curS.userId}) • Quét mã`
             : 'Bước 1: Chụp ảnh hoặc nhập mã sản phẩm';
           el.headerLeftIcon.setAttribute('data-lucide', 'scan-barcode');
           el.step1Pill.className = 'flex items-center gap-1.5 font-semibold text-[#1a73e8]';
@@ -4248,10 +4300,12 @@
       });
     }
 
-    // ==================== XỬ LÝ ĐĂNG NHẬP / ĐĂNG XUẤT ====================
+    // ==================== XỬ LÝ ĐĂNG NHẬP / ĐĂNG KÝ / ĐĂNG XUẤT ====================
     const authEl = {
       overlay: document.getElementById('authOverlay'),
-      form: document.getElementById('loginForm'),
+      tabLogin: document.getElementById('tabAuthLogin'),
+      tabRegister: document.getElementById('tabAuthRegister'),
+      loginForm: document.getElementById('loginForm'),
       username: document.getElementById('loginUsernameInput'),
       password: document.getElementById('loginPasswordInput'),
       btnTogglePwd: document.getElementById('btnToggleLoginPwd'),
@@ -4260,11 +4314,46 @@
       errText: document.getElementById('loginErrorText'),
       btnSubmit: document.getElementById('btnLoginSubmit'),
       btnLabel: document.getElementById('btnLoginLabel'),
+
+      regForm: document.getElementById('registerForm'),
+      regUsername: document.getElementById('regUsernameInput'),
+      regPassword: document.getElementById('regPasswordInput'),
+      regPasswordConfirm: document.getElementById('regPasswordConfirmInput'),
+      btnToggleRegPwd: document.getElementById('btnToggleRegPwd'),
+      regPwdEyeIcon: document.getElementById('regPwdEyeIcon'),
+      regErrBox: document.getElementById('registerErrorBox'),
+      regErrText: document.getElementById('registerErrorText'),
+      btnRegSubmit: document.getElementById('btnRegisterSubmit'),
+      btnRegLabel: document.getElementById('btnRegisterLabel'),
+
       btnLogout: document.getElementById('btnLogout')
     };
 
+    function switchAuthTab_(mode) {
+      const isLogin = mode === 'login';
+      if (authEl.tabLogin) {
+        authEl.tabLogin.className = isLogin
+          ? 'py-2 rounded-xl text-xs font-bold bg-white text-[#1a73e8] shadow-xs transition'
+          : 'py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 transition';
+      }
+      if (authEl.tabRegister) {
+        authEl.tabRegister.className = !isLogin
+          ? 'py-2 rounded-xl text-xs font-bold bg-white text-emerald-700 shadow-xs transition'
+          : 'py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 transition';
+      }
+      if (authEl.loginForm) authEl.loginForm.classList.toggle('hidden', !isLogin);
+      if (authEl.regForm) authEl.regForm.classList.toggle('hidden', isLogin);
+      if (authEl.errBox) authEl.errBox.classList.add('hidden');
+      if (authEl.regErrBox) authEl.regErrBox.classList.add('hidden');
+      setTimeout(() => {
+        if (isLogin && authEl.username) authEl.username.focus();
+        if (!isLogin && authEl.regUsername) authEl.regUsername.focus();
+      }, 60);
+    }
+
     function showAuthOverlay_(errorMsg) {
       stopCamera();
+      switchAuthTab_('login');
       if (authEl.overlay) authEl.overlay.classList.remove('hidden');
       if (authEl.btnLogout) authEl.btnLogout.classList.add('hidden');
       if (errorMsg && authEl.errBox && authEl.errText) {
@@ -4274,14 +4363,21 @@
         authEl.errBox.classList.add('hidden');
       }
       if (window.lucide) lucide.createIcons();
-      setTimeout(() => { if (authEl.username) authEl.username.focus(); }, 80);
+    }
+
+    function showRegisterError_(msg) {
+      if (authEl.regErrBox && authEl.regErrText) {
+        authEl.regErrText.textContent = msg;
+        authEl.regErrBox.classList.remove('hidden');
+      }
+      if (window.lucide) lucide.createIcons();
     }
 
     function hideAuthOverlay_(sessionObj) {
       if (authEl.overlay) authEl.overlay.classList.add('hidden');
       if (authEl.btnLogout) authEl.btnLogout.classList.remove('hidden');
       if (sessionObj && sessionObj.displayName) {
-        el.headerSubtitle.textContent = `${sessionObj.displayName} • Đang tải dữ liệu...`;
+        el.headerSubtitle.textContent = `${sessionObj.displayName} (${sessionObj.userId}) • Đang tải...`;
       }
     }
 
@@ -4296,6 +4392,9 @@
       showAuthOverlay_(msg || '');
     }
 
+    if (authEl.tabLogin) authEl.tabLogin.addEventListener('click', () => switchAuthTab_('login'));
+    if (authEl.tabRegister) authEl.tabRegister.addEventListener('click', () => switchAuthTab_('register'));
+
     if (authEl.btnTogglePwd && authEl.password) {
       authEl.btnTogglePwd.addEventListener('click', () => {
         const isPwd = authEl.password.type === 'password';
@@ -4307,8 +4406,20 @@
       });
     }
 
-    if (authEl.form) {
-      authEl.form.addEventListener('submit', (e) => {
+    if (authEl.btnToggleRegPwd && authEl.regPassword) {
+      authEl.btnToggleRegPwd.addEventListener('click', () => {
+        const isPwd = authEl.regPassword.type === 'password';
+        authEl.regPassword.type = isPwd ? 'text' : 'password';
+        if (authEl.regPasswordConfirm) authEl.regPasswordConfirm.type = isPwd ? 'text' : 'password';
+        if (authEl.regPwdEyeIcon) {
+          authEl.regPwdEyeIcon.setAttribute('data-lucide', isPwd ? 'eye-off' : 'eye');
+          if (window.lucide) lucide.createIcons();
+        }
+      });
+    }
+
+    if (authEl.loginForm) {
+      authEl.loginForm.addEventListener('submit', (e) => {
         e.preventDefault();
         const u = (authEl.username.value || '').trim();
         const p = (authEl.password.value || '').trim();
@@ -4343,6 +4454,61 @@
             showAuthOverlay_((err && err.message) || 'Lỗi kết nối máy chủ đăng nhập.');
           })
           .loginUser(u, p);
+      });
+    }
+
+    if (authEl.regForm) {
+      authEl.regForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const u = (authEl.regUsername.value || '').replace(/[ \s]+/g, ' ').trim();
+        const p1 = (authEl.regPassword.value || '').trim();
+        const p2 = (authEl.regPasswordConfirm.value || '').trim();
+
+        if (!u || u.length < 2) {
+          showRegisterError_('Tên đăng nhập (Display_Name) phải có ít nhất 2 ký tự.');
+          authEl.regUsername.focus();
+          return;
+        }
+        if (!p1 || p1.length < 4) {
+          showRegisterError_('Mật khẩu phải có ít nhất 4 ký tự.');
+          authEl.regPassword.focus();
+          return;
+        }
+        if (p1 !== p2) {
+          showRegisterError_('Mật khẩu nhập lại chưa khớp.');
+          authEl.regPasswordConfirm.focus();
+          return;
+        }
+
+        authEl.regErrBox.classList.add('hidden');
+        authEl.btnRegSubmit.disabled = true;
+        authEl.btnRegLabel.textContent = 'Đang tạo tài khoản...';
+
+        google.script.run
+          .withSuccessHandler((res) => {
+            authEl.btnRegSubmit.disabled = false;
+            authEl.btnRegLabel.textContent = 'Tạo tài khoản & Vào app';
+            if (res && res.ok && res.session) {
+              saveAuthSession_(res.session);
+              authEl.regUsername.value = '';
+              authEl.regPassword.value = '';
+              authEl.regPasswordConfirm.value = '';
+              state.lastSelectedCategory = '';
+              hideAuthOverlay_(res.session);
+              showToast(`Đã tạo tài khoản ${res.session.displayName} (Mã: ${res.session.userId})!`);
+              loadFromSheets(false);
+            } else {
+              playBeep('error');
+              showRegisterError_((res && res.message) || 'Không tạo được tài khoản.');
+            }
+          })
+          .withFailureHandler((err) => {
+            authEl.btnRegSubmit.disabled = false;
+            authEl.btnRegLabel.textContent = 'Tạo tài khoản & Vào app';
+            playBeep('error');
+            showRegisterError_((err && err.message) || 'Lỗi kết nối khi đăng ký.');
+          })
+          .registerUser(u, p1);
       });
     }
 
