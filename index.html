@@ -832,9 +832,9 @@
             <label for="regUsernameInput" class="block text-xs font-semibold text-slate-700">Tên đăng nhập (Display_Name) <span class="text-rose-500">*</span></label>
             <div class="relative flex items-center">
               <i data-lucide="user-plus" class="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none"></i>
-              <input id="regUsernameInput" type="text" autocomplete="off" placeholder="VD: manh, kho_toi..." class="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+              <input id="regUsernameInput" type="text" autocomplete="off" placeholder="Nhập tên đăng nhập..." class="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
             </div>
-            <p class="text-[10px] text-slate-500">Không được trùng với tên đăng nhập đã có. Mã <strong>User_ID</strong> sẽ tự động tạo ngẫu nhiên.</p>
+            <p class="text-[10px] text-slate-500">Không được trùng với tên đăng nhập đã có. Mã <strong>User_ID</strong> tự tạo dạng <strong>USR_****</strong>.</p>
           </div>
 
           <div class="space-y-1">
@@ -862,8 +862,8 @@
           </div>
 
           <button id="btnRegisterSubmit" type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm py-3 rounded-xl shadow-md flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-60">
-            <i data-lucide="sparkles" class="w-4 h-4"></i>
-            <span id="btnRegisterLabel">Tạo tài khoản &amp; Vào app</span>
+            <i data-lucide="user-check" class="w-4 h-4"></i>
+            <span id="btnRegisterLabel">Đăng ký tài khoản</span>
           </button>
         </form>
       </div>
@@ -880,7 +880,7 @@
   <script>
     // ==================== CẤU HÌNH API CHO GITHUB PAGES ====================
     // Dán đường link Web App (dạng https://script.google.com/macros/s/.../exec) vào đây:
-    const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbxx_FPrZ7Rl8--HPiDazu-F18YuRjaWmHkrGrjTyKYpwRsqkcSZQ89vzggbfMchgQfg5Q/exec';
+    const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbyanG-x_Vk4ISXAJE3lq6eeCp0kBxo9ljWE9wDNmi9POhNtDjO3RBnt6HopeFLu_0VbBA/exec';
 
     const AUTH_SESSION_KEY = 'hsd_auth_session_v1';
     function getSavedAuthSession_() {
@@ -4323,7 +4323,7 @@
       btnLogout: document.getElementById('btnLogout')
     };
 
-    function switchAuthTab_(mode) {
+    function switchAuthTab_(mode, skipAutoFocus = false) {
       const isLogin = mode === 'login';
       if (authEl.tabLogin) {
         authEl.tabLogin.className = isLogin
@@ -4339,10 +4339,12 @@
       if (authEl.regForm) authEl.regForm.classList.toggle('hidden', isLogin);
       if (authEl.errBox) authEl.errBox.classList.add('hidden');
       if (authEl.regErrBox) authEl.regErrBox.classList.add('hidden');
-      setTimeout(() => {
-        if (isLogin && authEl.username) authEl.username.focus();
-        if (!isLogin && authEl.regUsername) authEl.regUsername.focus();
-      }, 60);
+      if (!skipAutoFocus) {
+        setTimeout(() => {
+          if (isLogin && authEl.username) authEl.username.focus();
+          if (!isLogin && authEl.regUsername) authEl.regUsername.focus();
+        }, 60);
+      }
     }
 
     function showAuthOverlay_(errorMsg) {
@@ -4481,16 +4483,22 @@
         google.script.run
           .withSuccessHandler((res) => {
             authEl.btnRegSubmit.disabled = false;
-            authEl.btnRegLabel.textContent = 'Tạo tài khoản & Vào app';
-            if (res && res.ok && res.session) {
-              saveAuthSession_(res.session);
+            authEl.btnRegLabel.textContent = 'Đăng ký tài khoản';
+            if (res && res.ok) {
+              const createdName = (res.user && res.user.displayName) || u;
+              const createdId = (res.user && res.user.userId) || '';
               authEl.regUsername.value = '';
               authEl.regPassword.value = '';
               authEl.regPasswordConfirm.value = '';
-              state.lastSelectedCategory = '';
-              hideAuthOverlay_(res.session);
-              showToast(`Đã tạo tài khoản ${res.session.displayName} (Mã: ${res.session.userId})!`);
-              loadFromSheets(false);
+
+              switchAuthTab_('login', true);
+              if (authEl.username) authEl.username.value = createdName;
+              if (authEl.password) {
+                authEl.password.value = '';
+                setTimeout(() => authEl.password.focus(), 80);
+              }
+              playBeep('success');
+              showToast(`Đăng ký thành công (${createdName}${createdId ? ' - ' + createdId : ''}). Mời đăng nhập!`);
             } else {
               playBeep('error');
               showRegisterError_((res && res.message) || 'Không tạo được tài khoản.');
@@ -4498,7 +4506,7 @@
           })
           .withFailureHandler((err) => {
             authEl.btnRegSubmit.disabled = false;
-            authEl.btnRegLabel.textContent = 'Tạo tài khoản & Vào app';
+            authEl.btnRegLabel.textContent = 'Đăng ký tài khoản';
             playBeep('error');
             showRegisterError_((err && err.message) || 'Lỗi kết nối khi đăng ký.');
           })
