@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v15)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v16)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -2197,7 +2197,30 @@
       });
     })();
     document.getElementById('btnCalToday').addEventListener('click', () => { const t = new Date(); state.calYear = t.getFullYear(); state.calMonth = t.getMonth() + 1; renderCalendarView(); });
-    document.getElementById('btnCloseCalDayModal').addEventListener('click', () => { state.calSelectedIso = null; document.getElementById('calDayModal').classList.add('hidden'); });
+    function closeCalDayModal() {
+      state.calSelectedIso = null;
+      const m = document.getElementById('calDayModal');
+      if (m) m.classList.add('hidden');
+    }
+    document.getElementById('btnCloseCalDayModal').addEventListener('click', closeCalDayModal);
+
+    // Chạm/nhấn ra vùng nền bên ngoài cửa sổ phụ sẽ tự đóng (hỗ trợ cả click chuột & cảm ứng)
+    (function initModalBackdropClose() {
+      const backdropBindings = [
+        { id: 'calDayModal', close: closeCalDayModal },
+        { id: 'viewForm', close: () => { state.scanStep = 'barcode'; renderNavigation(); } },
+        { id: 'userAccountModal', close: () => document.getElementById('userAccountModal')?.classList.add('hidden') },
+        { id: 'notifyModal', close: () => document.getElementById('notifyModal')?.classList.add('hidden') },
+        { id: 'excelFilterModal', close: () => document.getElementById('excelFilterModal')?.classList.add('hidden') }
+      ];
+      backdropBindings.forEach(({ id, close }) => {
+        const modalEl = document.getElementById(id);
+        if (!modalEl) return;
+        modalEl.addEventListener('click', (e) => {
+          if (e.target === modalEl) close();
+        });
+      });
+    })();
     document.querySelectorAll('.cal-filter-btn').forEach(btn => {
       btn.addEventListener('click', () => { state.calFilter = btn.dataset.calFilter; renderCalendarView(); });
     });
