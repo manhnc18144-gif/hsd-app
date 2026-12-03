@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v18)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v19)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -584,6 +584,39 @@
     const AUTH_TOKEN_KEY = 'hsd_auth_token_v2';
     const AUTH_USER_KEY = 'hsd_auth_user_v2';
 
+    const SHARED_MASTER_KEY = 'shared_master_catalog_v1';
+    const SHARED_MASTER_TTL_MS = 6 * 60 * 60 * 1000;
+
+    function getSharedMasterCache_() {
+      try {
+        const raw = localStorage.getItem(SHARED_MASTER_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.products) || parsed.products.length === 0) return null;
+        if (Date.now() - Number(parsed.savedAt || 0) > SHARED_MASTER_TTL_MS) return null;
+        return parsed.products;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function setSharedMasterCache_(products) {
+      try {
+        if (!Array.isArray(products) || products.length === 0) return;
+        const slim = products.map(p => ({
+          barcode: p.barcode || '',
+          name: p.name || '',
+          vatTu: p.vatTu || '',
+          uom: p.uom || '',
+          fromMaster: Boolean(p.fromMaster)
+        }));
+        localStorage.setItem(SHARED_MASTER_KEY, JSON.stringify({
+          savedAt: Date.now(),
+          products: slim
+        }));
+      } catch (_) {}
+    }
+
     function getAuthToken() {
       try { return localStorage.getItem(AUTH_TOKEN_KEY) || ''; } catch (_) { return ''; }
     }
@@ -859,10 +892,16 @@
       el.btnAuthSubmit.disabled = true;
       el.btnAuthSubmitLabel.textContent = 'Đang xác thực...';
 
+      const cachedMaster = getSharedMasterCache_();
+      const hasSharedMaster = Boolean(cachedMaster && cachedMaster.length > 0);
+      startDataLoadingModal_();
+      setDataLoadingProgress_(18, 'Đang đăng nhập & tải dữ liệu tài khoản...');
+
       const onSuccess = (res) => {
         el.btnAuthSubmit.disabled = false;
         el.btnAuthSubmitLabel.textContent = state.authMode === 'register' ? 'Đăng ký & Vào ứng dụng' : 'Đăng nhập';
         if (!res || !res.ok) {
+          hideDataLoadingModalImmediate_();
           el.authErrorText.textContent = (res && res.message) || 'Xác thực thất bại.';
           el.authErrorBox.classList.remove('hidden');
           return;
@@ -871,10 +910,11 @@
         setAuthSession(res.token, res.user);
         el.authPassword.value = '';
         if (res && res.message && state.authMode === 'register') { showToast(res.message); }
-        enterAppShell();
+        enterAppShell(res.initialData || null);
       };
 
       const onFailure = (err) => {
+        hideDataLoadingModalImmediate_();
         el.btnAuthSubmit.disabled = false;
         el.btnAuthSubmitLabel.textContent = state.authMode === 'register' ? 'Đăng ký & Vào ứng dụng' : 'Đăng nhập';
         el.authErrorText.textContent = (err && err.message) ? err.message : 'Lỗi kết nối máy chủ.';
@@ -882,9 +922,9 @@
       };
 
       if (state.authMode === 'register') {
-        google.script.run.withSuccessHandler(onSuccess).withFailureHandler(onFailure).registerUser(loginName, password);
+        google.script.run.withSuccessHandler(onSuccess).withFailureHandler(onFailure).registerUser(loginName, password, true, hasSharedMaster);
       } else {
-        google.script.run.withSuccessHandler(onSuccess).withFailureHandler(onFailure).loginUser(loginName, password);
+        google.script.run.withSuccessHandler(onSuccess).withFailureHandler(onFailure).loginUser(loginName, password, true, hasSharedMaster);
       }
     });
 
@@ -936,13 +976,59 @@
       if (window.lucide) lucide.createIcons();
     }
 
-    function enterAppShell() {
+    function applyInitialDataPayload_(res) {
+      if (res.user) {
+        state.user = res.user;
+        el.headerUserBadge.textContent = res.user.displayName || res.user.userId;
+      }
+      const cachedMaster = getSharedMasterCache_();
+      if (res.masterSkipped && cachedMaster) {
+        state.products = cachedMaster.map(p => Object.assign({}, p, { category: '', latestHsd: '', returnDays: null }));
+      } else {
+        state.products = res.products || [];
+        if (state.products.length > 0) {
+          setSharedMasterCache_(state.products);
+        }
+      }
+
+      state.history = res.history || [];
+      state.calendarEvents = res.calendarEvents || [];
+      state.categories = Array.isArray(res.categories) ? res.categories : [];
+
+      // Gắn lại thông tin HSD/danh mục riêng của user hiện tại lên danh sách sản phẩm
+      const byBc = {};
+      state.products.forEach(p => {
+        if (p.barcode) byBc[p.barcode] = p;
+        if (p.vatTu) byBc[p.vatTu] = p;
+      });
+      for (let i = state.history.length - 1; i >= 0; i--) {
+        const rec = state.history[i];
+        if (!rec.barcode) continue;
+        const k = byBc[rec.barcode] ? rec.barcode : rec.barcode.replace(/^0+/, '');
+        if (byBc[k]) {
+          byBc[k].latestHsd = rec.hsdDisplay;
+          byBc[k].returnDays = rec.returnDays;
+          if (rec.category) byBc[k].category = rec.category;
+        }
+      }
+
+      document.getElementById('catalogCountBadge').textContent = `${state.products.length} SP chung`;
+      rebuildCategoryDropdown('');
+      renderNavigation();
+    }
+
+    function enterAppShell(preloadedInitialData) {
       el.authScreen.classList.add('hidden');
       el.appShell.classList.remove('hidden');
       if (state.user) {
         el.headerUserBadge.textContent = state.user.displayName || state.user.userId;
       }
-      loadFromSheets(true);
+      if (preloadedInitialData) {
+        applyInitialDataPayload_(preloadedInitialData);
+        completeDataLoadingModal_();
+      } else {
+        loadFromSheets(false);
+      }
     }
 
     // ==================== CAMERA & PHOTO BARCODE ====================
@@ -1129,6 +1215,9 @@
       }
       const reqEpoch = state.authEpoch;
       const expectedUserId = state.user ? state.user.userId : '';
+      const cachedMaster = !forceReload ? getSharedMasterCache_() : null;
+      const skipMaster = Boolean(cachedMaster && cachedMaster.length > 0);
+
       el.syncIcon.classList.add('animate-spin');
       el.headerSubtitle.textContent = 'Đang tải dữ liệu của bạn...';
       startDataLoadingModal_();
@@ -1140,21 +1229,11 @@
             return;
           }
           el.syncIcon.classList.remove('animate-spin');
-          if (res.user) {
-            if (expectedUserId && res.user.userId && res.user.userId !== expectedUserId) {
-              hideDataLoadingModalImmediate_();
-              return;
-            }
-            state.user = res.user;
-            el.headerUserBadge.textContent = res.user.displayName || res.user.userId;
+          if (res.user && expectedUserId && res.user.userId && res.user.userId !== expectedUserId) {
+            hideDataLoadingModalImmediate_();
+            return;
           }
-          state.products = res.products || [];
-          state.history = res.history || [];
-          state.calendarEvents = res.calendarEvents || [];
-          state.categories = Array.isArray(res.categories) ? res.categories : [];
-          document.getElementById('catalogCountBadge').textContent = `${state.products.length} SP chung`;
-          rebuildCategoryDropdown('');
-          renderNavigation();
+          applyInitialDataPayload_(res);
           completeDataLoadingModal_();
         })
         .withFailureHandler((err) => {
@@ -1172,7 +1251,7 @@
           el.headerSubtitle.textContent = 'Lỗi tải dữ liệu';
           showToast(msg, true);
         })
-        .getInitialData(token, Boolean(forceReload));
+        .getInitialData(token, Boolean(forceReload), skipMaster);
     }
 
     function verifyBarcode(rawCode) {
