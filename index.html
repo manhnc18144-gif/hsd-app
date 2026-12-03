@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v16)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v18)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -201,7 +201,7 @@
           </div>
           <div class="relative flex items-center">
             <i data-lucide="barcode" class="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none"></i>
-            <input id="barcodeInput" type="text" inputmode="text" enterkeyhint="search" autocomplete="off" placeholder="Chụp ảnh, dán hoặc nhập mã barcode..." class="w-full pl-9 pr-9 py-2.5 text-sm font-mono bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+            <input id="barcodeInput" type="tel" inputmode="numeric" pattern="[0-9]*" enterkeyhint="search" autocomplete="off" placeholder="Chụp ảnh, dán hoặc nhập số barcode..." class="w-full pl-9 pr-9 py-2.5 text-sm font-mono bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
             <button id="btnClearBarcode" type="button" class="hidden absolute right-2.5 p-1 text-slate-400 hover:text-slate-600 rounded-full">
               <i data-lucide="x" class="w-4 h-4"></i>
             </button>
@@ -548,6 +548,29 @@
       </div>
     </div>
 
+    <!-- Modal Báo Phần Trăm Loading Sau Khi Đăng Nhập (Khóa thao tác cho tới 100%) -->
+    <div id="dataLoadingModal" class="hidden fixed inset-0 bg-slate-900/75 backdrop-blur-[2px] z-[60] flex items-center justify-center p-5 select-none">
+      <div class="bg-white w-full max-w-[350px] rounded-3xl p-6 shadow-2xl border border-slate-200 text-center space-y-4">
+        <div class="w-12 h-12 rounded-2xl as-primary text-white flex items-center justify-center mx-auto shadow-md">
+          <i data-lucide="loader-2" class="w-6 h-6 animate-spin"></i>
+        </div>
+        <div class="space-y-1">
+          <h2 class="text-sm font-bold text-slate-900">Đang nạp dữ liệu hệ thống</h2>
+          <p id="loadingStepText" class="text-[11px] text-slate-500">Đang khởi tạo phiên làm việc...</p>
+        </div>
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs font-bold">
+            <span class="text-slate-500">Tiến độ</span>
+            <span id="loadingPercentText" class="text-[#1a73e8] font-mono text-sm">0%</span>
+          </div>
+          <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden border border-slate-200/80 p-0.5">
+            <div id="loadingProgressBar" class="h-full rounded-full bg-gradient-to-r from-[#023E8A] via-[#0096C7] to-[#00B4D8] transition-all duration-150 ease-out" style="width: 0%;"></div>
+          </div>
+        </div>
+        <p class="text-[10px] text-slate-400">Vui lòng chờ hoàn tất 100% trước khi thao tác...</p>
+      </div>
+    </div>
+
     <!-- Toast -->
     <div id="toast" class="pointer-events-none opacity-0 translate-y-2 transition-all duration-200 fixed bottom-16 left-1/2 -translate-x-1/2 w-[90%] max-w-[400px] bg-slate-900/95 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 z-50">
       <i id="toastIcon" data-lucide="check-circle" class="w-4 h-4 text-emerald-400 shrink-0"></i>
@@ -867,6 +890,7 @@
 
     function handleForceLogout(msg) {
       state.authEpoch = (state.authEpoch || 0) + 1;
+      hideDataLoadingModalImmediate_();
       stopCamera();
       clearAuthSession();
       state.user = null;
@@ -1019,6 +1043,84 @@
     }
 
     // ==================== DATA SYNC ====================
+    const dataLoaderCtrl = {
+      timer: null,
+      finishTimer: null,
+      percent: 0,
+      active: false
+    };
+
+    function setDataLoadingProgress_(pct, stepLabel) {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      dataLoaderCtrl.percent = clamped;
+      const bar = document.getElementById('loadingProgressBar');
+      const pctEl = document.getElementById('loadingPercentText');
+      const txtEl = document.getElementById('loadingStepText');
+      if (bar) bar.style.width = clamped + '%';
+      if (pctEl) pctEl.textContent = clamped + '%';
+      if (txtEl && stepLabel) txtEl.textContent = stepLabel;
+    }
+
+    function startDataLoadingModal_() {
+      if (dataLoaderCtrl.timer) clearInterval(dataLoaderCtrl.timer);
+      if (dataLoaderCtrl.finishTimer) clearTimeout(dataLoaderCtrl.finishTimer);
+      dataLoaderCtrl.active = true;
+      dataLoaderCtrl.percent = 0;
+
+      const modal = document.getElementById('dataLoadingModal');
+      if (modal) {
+        modal.classList.remove('hidden');
+        if (window.lucide) lucide.createIcons();
+      }
+      setDataLoadingProgress_(5, 'Đang xác thực tài khoản...');
+
+      dataLoaderCtrl.timer = setInterval(() => {
+        if (!dataLoaderCtrl.active) return;
+        const cur = dataLoaderCtrl.percent;
+        if (cur >= 92) return;
+        // Tăng nhanh ở giai đoạn đầu, chậm dần khi tiến sát 92% trong lúc chờ Google Sheets
+        const step = cur < 35 ? 6 : (cur < 65 ? 3 : (cur < 82 ? 1.5 : 0.6));
+        const next = Math.min(92, cur + step);
+        let label = 'Đang kết nối Google Sheets...';
+        if (next >= 25 && next < 55) label = 'Đang nạp danh mục sản phẩm chung...';
+        else if (next >= 55 && next < 80) label = 'Đang tải dữ liệu & danh mục riêng của bạn...';
+        else if (next >= 80) label = 'Đang đồng bộ lịch theo dõi HSD...';
+        setDataLoadingProgress_(next, label);
+      }, 140);
+    }
+
+    function completeDataLoadingModal_(onDone) {
+      if (dataLoaderCtrl.timer) {
+        clearInterval(dataLoaderCtrl.timer);
+        dataLoaderCtrl.timer = null;
+      }
+      if (!dataLoaderCtrl.active) {
+        if (onDone) onDone();
+        return;
+      }
+      setDataLoadingProgress_(100, 'Hoàn tất nạp dữ liệu!');
+      dataLoaderCtrl.finishTimer = setTimeout(() => {
+        dataLoaderCtrl.active = false;
+        const modal = document.getElementById('dataLoadingModal');
+        if (modal) modal.classList.add('hidden');
+        if (onDone) onDone();
+      }, 300);
+    }
+
+    function hideDataLoadingModalImmediate_() {
+      if (dataLoaderCtrl.timer) {
+        clearInterval(dataLoaderCtrl.timer);
+        dataLoaderCtrl.timer = null;
+      }
+      if (dataLoaderCtrl.finishTimer) {
+        clearTimeout(dataLoaderCtrl.finishTimer);
+        dataLoaderCtrl.finishTimer = null;
+      }
+      dataLoaderCtrl.active = false;
+      const modal = document.getElementById('dataLoadingModal');
+      if (modal) modal.classList.add('hidden');
+    }
+
     function loadFromSheets(forceReload = false) {
       const token = getAuthToken();
       if (!token) {
@@ -1029,12 +1131,20 @@
       const expectedUserId = state.user ? state.user.userId : '';
       el.syncIcon.classList.add('animate-spin');
       el.headerSubtitle.textContent = 'Đang tải dữ liệu của bạn...';
+      startDataLoadingModal_();
+
       google.script.run
         .withSuccessHandler((res) => {
-          if (reqEpoch !== state.authEpoch) return;
+          if (reqEpoch !== state.authEpoch) {
+            hideDataLoadingModalImmediate_();
+            return;
+          }
           el.syncIcon.classList.remove('animate-spin');
           if (res.user) {
-            if (expectedUserId && res.user.userId && res.user.userId !== expectedUserId) return;
+            if (expectedUserId && res.user.userId && res.user.userId !== expectedUserId) {
+              hideDataLoadingModalImmediate_();
+              return;
+            }
             state.user = res.user;
             el.headerUserBadge.textContent = res.user.displayName || res.user.userId;
           }
@@ -1045,10 +1155,15 @@
           document.getElementById('catalogCountBadge').textContent = `${state.products.length} SP chung`;
           rebuildCategoryDropdown('');
           renderNavigation();
+          completeDataLoadingModal_();
         })
         .withFailureHandler((err) => {
-          if (reqEpoch !== state.authEpoch) return;
+          if (reqEpoch !== state.authEpoch) {
+            hideDataLoadingModalImmediate_();
+            return;
+          }
           el.syncIcon.classList.remove('animate-spin');
+          hideDataLoadingModalImmediate_();
           const msg = err && err.message ? err.message : String(err);
           if (msg.indexOf('AUTH_REQUIRED') !== -1) {
             handleForceLogout('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
@@ -1973,7 +2088,11 @@
     });
 
     el.barcodeInput.addEventListener('input', () => {
-      el.btnClearBarcode.classList.toggle('hidden', !el.barcodeInput.value.trim());
+      const digitsOnly = el.barcodeInput.value.replace(/\D/g, '');
+      if (el.barcodeInput.value !== digitsOnly) {
+        el.barcodeInput.value = digitsOnly;
+      }
+      el.btnClearBarcode.classList.toggle('hidden', !digitsOnly);
       el.barcodeErrorBox.classList.add('hidden');
     });
     el.btnClearBarcode.addEventListener('click', () => {
