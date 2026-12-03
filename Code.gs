@@ -1,14 +1,18 @@
 /**
- * Google Apps Script — Web App Quản lý Quét Barcode, HSD, Xuất trả, Tab Lịch & Nhắc nhở Android
+ * Google Apps Script — Web App Quản lý Quét Barcode, HSD, Xuất trả (PHIÊN BẢN MULTI-USER HOÀN CHỈNH)
  * File Google Sheets: AppSheet_QuanLy_HSD_XuatTra
  *
- * BẢN TỐI ƯU & HOÀN THIỆN:
- *  1. saveHsdRecord() ghi nhanh 1 dòng vào tab "Xuất trả" hoặc "Ko Xuất trả" và trả về ngay cho UI.
- *  2. Đồng bộ tab "Lịch" và Google Calendar chạy nền qua syncCalendarAndRemindersInBackground().
- *  3. Tra cứu Barcode qua tab phụ "Master_TraCuu" có CacheService 6 giờ (chia chunk < 85 KB),
- *     tự động chuyển trang thái lịch khi chỉnh sửa/xóa bản ghi và đồng bộ Calendar theo tag [HSD_APP_TAG:...].
+ * PHÂN TÁCH DỮ LIỆU & DANH MỤC RIÊNG THEO TỪNG USER_ID:
+ *  1. Tab "Users": [User_ID, Display_Name, Password_Hash, Role, Active]
+ *  2. Tab "Sessions": [Token, User_ID, Username, Display_Name, Expires_At]
+ *  3. Tab "Master_TraCuu": Danh mục sản phẩm dùng chung toàn hệ thống (Cache 6h)
+ *  4. Tab "Xuất trả": [Barcode, Tên sản phẩm, Danh mục, Ngày dự tính, HSD, Trạng thái, User_ID] -> Lọc riêng theo User_ID
+ *  5. Tab "Ko Xuất trả": [Barcode, Tên sản phẩm, Danh mục, HSD, Trạng thái, User_ID] -> Lọc riêng theo User_ID
+ *  6. Tab "Danh mục": [Tên danh mục, User_ID] -> Danh mục riêng của từng User_ID
  */
 
+const SHEET_USERS = 'Users';
+const SHEET_SESSIONS = 'Sessions';
 const SHEET_MASTER_TRACUU = 'Master_TraCuu';
 const SHEET_XUAT_TRA = 'Xuất trả';
 const SHEET_KO_XUAT_TRA = 'Ko Xuất trả';
@@ -23,16 +27,396 @@ const ALIASES_DANH_MUC = ['Danh mục', 'Danh muc', 'Danh_Muc', 'DanhMuc'];
 const FILTER_OPTIONS = ['Cả 2', 'Chỉ báo date', 'Chỉ báo mail'];
 const ANDROID_CALENDAR_NAME = 'Cảnh báo HSD & Xuất trả';
 
-const HEADERS_XUAT_TRA = ['Barcode', 'Tên sản phẩm', 'Danh mục', 'Ngày dự tính', 'HSD', 'Trạng thái'];
-const HEADERS_KO_XUAT_TRA = ['Barcode', 'Tên sản phẩm', 'Danh mục', 'HSD', 'Trạng thái'];
+const HEADERS_USERS = ['User_ID', 'Display_Name', 'Password_Hash', 'Role', 'Active'];
+const HEADERS_SESSIONS = ['Token', 'User_ID', 'Username', 'Display_Name', 'Expires_At'];
+const HEADERS_XUAT_TRA = ['Barcode', 'Tên sản phẩm', 'Danh mục', 'Ngày dự tính', 'HSD', 'Trạng thái', 'User_ID'];
+const HEADERS_KO_XUAT_TRA = ['Barcode', 'Tên sản phẩm', 'Danh mục', 'HSD', 'Trạng thái', 'User_ID'];
+const HEADERS_DANH_MUC = ['Tên danh mục', 'User_ID'];
 
 const MASTER_CACHE_KEY = 'MASTER_TRACUU_MAP_V1';
 const MASTER_CACHE_META_KEY = 'MASTER_TRACUU_META_V1';
 const MASTER_CACHE_TTL = 21600; // 6 giờ
 const MASTER_CACHE_CHUNK_SIZE = 85000;
 
-const RECORDS_CACHE_KEY = 'HSD_RECORDS_EVENTS_V1';
-const RECORDS_CACHE_TTL = 120; // 2 phút, tự xóa ngay khi lưu/sửa/xóa
+const RECORDS_CACHE_PREFIX = 'HSD_RECORDS_EVENTS_V4_';
+const RECORDS_CACHE_TTL = 120; // 2 phút
+const SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 ngày
+
+// ==================== QUẢN LÝ TÀI KHOẢN & PHIÊN ====================
+
+function getOrCreateUsersSheet_(ss) {
+  let sheet = ss.getSheetByName(SHEET_USERS);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_USERS);
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, HEADERS_USERS.length).setValues([HEADERS_USERS]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    const hash = createSaltedSha256_('123456');
+    sheet.getRange(2, 1, 1, HEADERS_USERS.length)
+      .setValues([['USR_ADMIN', 'Quản trị viên', hash, 'admin', true]])
+      .setNumberFormats([['@', '@', '@', '@', '@']]);
+  }
+  return sheet;
+}
+
+function getOrCreateSessionsSheet_(ss) {
+  let sheet = ss.getSheetByName(SHEET_SESSIONS);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_SESSIONS);
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, HEADERS_SESSIONS.length).setValues([HEADERS_SESSIONS]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function sha256Hex_(raw) {
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(raw), Utilities.Charset.UTF_8);
+  return digest.map(b => ('0' + ((b < 0 ? b + 256 : b).toString(16))).slice(-2)).join('');
+}
+
+function createSaltedSha256_(password) {
+  const salt = Utilities.getUuid().replace(/-/g, '').slice(0, 12);
+  return 'sha256$' + salt + '$' + sha256Hex_(salt + ':' + String(password));
+}
+
+function verifyPasswordHash_(password, storedHash) {
+  const s = String(storedHash || '').trim();
+  const pwd = String(password || '');
+  if (!s) return false;
+  if (s.indexOf('sha256$') === 0) {
+    const parts = s.split('$');
+    if (parts.length === 3) {
+      return sha256Hex_(parts[1] + ':' + pwd) === parts[2];
+    }
+  }
+  if (/^[a-f0-9]{64}$/i.test(s)) {
+    return sha256Hex_(pwd).toLowerCase() === s.toLowerCase();
+  }
+  return pwd === s;
+}
+
+function normalizeUserId_(raw) {
+  return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9._-]/g, '');
+}
+
+function isUserActive_(val) {
+  if (val === true) return true;
+  const s = String(val === null || val === undefined ? 'true' : val).trim().toLowerCase();
+  return s !== 'false' && s !== '0' && s !== 'no' && s !== 'locked' && s !== 'disabled';
+}
+
+function getUsersColMap_(sheet) {
+  const hdr = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getValues()[0].map(h => normalizeHeaderKey_(h));
+  return {
+    cUserId: findColIndexByAliases_(hdr, ['user_id', 'userid', 'id'], 0),
+    cDisplayName: findColIndexByAliases_(hdr, ['display_name', 'displayname', 'tên hiển thị', 'username', 'name'], 1),
+    cPasswordHash: findColIndexByAliases_(hdr, ['password_hash', 'passwordhash', 'password', 'mật khẩu'], 2),
+    cRole: findColIndexByAliases_(hdr, ['role', 'vai trò', 'quyền'], 3),
+    cActive: findColIndexByAliases_(hdr, ['active', 'status', 'trạng thái'], 4)
+  };
+}
+
+function generateUniqueUserId_(sheet, cUserId) {
+  const used = {};
+  const lastRow = sheet.getLastRow();
+  if (lastRow >= 2) {
+    const vals = sheet.getRange(2, cUserId + 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      const id = normalizeUserId_(vals[i][0]);
+      if (id) used[id] = true;
+    }
+  }
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const num = Math.floor(1000 + Math.random() * 9000);
+    const candidate = 'USR_' + num;
+    if (!used[candidate]) return candidate;
+  }
+  return 'USR_' + String(Date.now()).slice(-4);
+}
+
+function registerUser(displayNameRaw, passwordRaw) {
+  const displayName = String(displayNameRaw || '').replace(/[\u00A0\s]+/g, ' ').trim();
+  const password = String(passwordRaw || '').trim();
+
+  if (!displayName || displayName.length < 2) {
+    return { ok: false, message: 'Vui lòng nhập Tên đăng nhập (ít nhất 2 ký tự).' };
+  }
+  if (!password || password.length < 4) {
+    return { ok: false, message: 'Mật khẩu phải có ít nhất 4 ký tự.' };
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = getOrCreateUsersSheet_(ss);
+    const cols = getUsersColMap_(sheet);
+    const lastRow = sheet.getLastRow();
+    const loginLower = displayName.toLowerCase();
+
+    if (lastRow >= 2) {
+      const vals = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
+      for (let i = 0; i < vals.length; i++) {
+        const existingDisp = String(vals[i][cols.cDisplayName] || '').trim().toLowerCase();
+        if (existingDisp && existingDisp === loginLower) {
+          return { ok: false, message: 'Tên đăng nhập "' + displayName + '" đã tồn tại. Vui lòng chọn tên khác.' };
+        }
+      }
+    }
+
+    const generatedUserId = generateUniqueUserId_(sheet, cols.cUserId);
+    const hash = createSaltedSha256_(password);
+    const numCols = Math.max(sheet.getLastColumn(), 5);
+    const newRow = new Array(numCols).fill('');
+    newRow[cols.cUserId] = generatedUserId;
+    newRow[cols.cDisplayName] = displayName;
+    newRow[cols.cPasswordHash] = hash;
+    newRow[cols.cRole] = 'user';
+    newRow[cols.cActive] = true;
+
+    const formats = new Array(numCols).fill('@');
+    const nextRow = sheet.getLastRow() + 1;
+    sheet.getRange(nextRow, 1, 1, numCols).setValues([newRow]).setNumberFormats([formats]);
+    SpreadsheetApp.flush();
+
+    const session = createUserSession_(ss, {
+      userId: generatedUserId,
+      username: displayName,
+      displayName: displayName,
+      role: 'user'
+    });
+
+    return {
+      ok: true,
+      message: 'Đăng ký thành công! Mã User_ID của bạn là ' + generatedUserId,
+      token: session.token,
+      user: session.user
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function loginUser(loginInputRaw, passwordRaw) {
+  const rawInput = String(loginInputRaw || '').trim();
+  const normIdInput = normalizeUserId_(rawInput);
+  const lowerInput = rawInput.toLowerCase();
+  const password = String(passwordRaw || '').trim();
+  if (!rawInput || !password) {
+    return { ok: false, message: 'Vui lòng nhập đầy đủ Tên đăng nhập và Mật khẩu.' };
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getOrCreateUsersSheet_(ss);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    return { ok: false, message: 'Chưa có tài khoản nào trong tab Users.' };
+  }
+
+  const cols = getUsersColMap_(sheet);
+  const vals = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
+
+  for (let i = 0; i < vals.length; i++) {
+    const rowUserId = normalizeUserId_(vals[i][cols.cUserId]);
+    const rowDisplayName = String(vals[i][cols.cDisplayName] || '').trim();
+
+    const matched = (rowDisplayName && rowDisplayName.toLowerCase() === lowerInput) ||
+                    (rowUserId && rowUserId === normIdInput);
+    if (!matched) continue;
+
+    if (!isUserActive_(vals[i][cols.cActive])) {
+      return { ok: false, message: 'Tài khoản đang bị khóa (Active = FALSE). Liên hệ quản trị viên.' };
+    }
+
+    const storedHash = vals[i][cols.cPasswordHash];
+    if (!verifyPasswordHash_(password, storedHash)) {
+      return { ok: false, message: 'Mật khẩu không chính xác.' };
+    }
+
+    const role = String(vals[i][cols.cRole] || 'user').trim().toLowerCase();
+    const finalDisplay = rowDisplayName || rowUserId;
+    const session = createUserSession_(ss, {
+      userId: rowUserId,
+      username: finalDisplay,
+      displayName: finalDisplay,
+      role: role
+    });
+
+    return {
+      ok: true,
+      token: session.token,
+      user: session.user
+    };
+  }
+
+  return { ok: false, message: 'Không tìm thấy tài khoản "' + rawInput + '" trong tab Users.' };
+}
+
+function createUserSession_(ss, userObj) {
+  const token = Utilities.getUuid().replace(/-/g, '') + '_' + Date.now();
+  const expiresMs = Date.now() + SESSION_DURATION_MS;
+  const sessionData = {
+    userId: normalizeUserId_(userObj.userId),
+    username: userObj.username || userObj.userId,
+    displayName: userObj.displayName || userObj.userId,
+    role: userObj.role || 'user',
+    expiresAt: expiresMs
+  };
+
+  CacheService.getScriptCache().put('SESSION_' + token, JSON.stringify(sessionData), 21600);
+
+  try {
+    const sessSheet = getOrCreateSessionsSheet_(ss);
+    const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
+    const expiresStr = Utilities.formatDate(new Date(expiresMs), tz, 'dd/MM/yyyy HH:mm:ss');
+    const nextRow = sessSheet.getLastRow() + 1;
+    sessSheet.getRange(nextRow, 1, 1, 5)
+      .setValues([[token, sessionData.userId, sessionData.username, sessionData.displayName, expiresStr]])
+      .setNumberFormats([['@', '@', '@', '@', '@']]);
+  } catch (_) {}
+
+  return { token: token, user: sessionData };
+}
+
+function requireUserSession_(token) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) {
+    throw new Error('AUTH_REQUIRED: Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+  }
+
+  const cache = CacheService.getScriptCache();
+  const cachedRaw = cache.get('SESSION_' + cleanToken);
+  if (cachedRaw) {
+    const parsed = JSON.parse(cachedRaw);
+    if (!parsed.expiresAt || parsed.expiresAt > Date.now()) {
+      parsed.userId = normalizeUserId_(parsed.userId);
+      cache.put('SESSION_' + cleanToken, JSON.stringify(parsed), 21600);
+      return parsed;
+    }
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sessSheet = ss.getSheetByName(SHEET_SESSIONS);
+  if (sessSheet && sessSheet.getLastRow() >= 2) {
+    const vals = sessSheet.getRange(2, 1, sessSheet.getLastRow() - 1, 5).getValues();
+    for (let i = vals.length - 1; i >= 0; i--) {
+      if (String(vals[i][0] || '').trim() === cleanToken) {
+        const expVal = vals[i][4];
+        const expTime = expVal instanceof Date ? expVal.getTime() : parseVnDateTimeToMs_(expVal);
+        if (expTime && expTime < Date.now()) {
+          throw new Error('AUTH_REQUIRED: Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+        }
+        const userId = normalizeUserId_(vals[i][1]);
+        const userObj = {
+          userId: userId,
+          username: String(vals[i][2] || userId).trim(),
+          displayName: String(vals[i][3] || userId).trim(),
+          role: 'user',
+          expiresAt: expTime || (Date.now() + SESSION_DURATION_MS)
+        };
+        cache.put('SESSION_' + cleanToken, JSON.stringify(userObj), 21600);
+        return userObj;
+      }
+    }
+  }
+
+  throw new Error('AUTH_REQUIRED: Phiên đăng nhập không hợp lệ hoặc đã hết hạn.');
+}
+
+function parseVnDateTimeToMs_(val) {
+  const s = String(val || '').trim();
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  if (!m) return 0;
+  return new Date(
+    Number(m[3]),
+    Number(m[2]) - 1,
+    Number(m[1]),
+    Number(m[4] || 23),
+    Number(m[5] || 59),
+    Number(m[6] || 59)
+  ).getTime();
+}
+
+function logoutUser(token) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return { ok: true };
+  try {
+    CacheService.getScriptCache().remove('SESSION_' + cleanToken);
+  } catch (_) {}
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sessSheet = ss.getSheetByName(SHEET_SESSIONS);
+    if (sessSheet && sessSheet.getLastRow() >= 2) {
+      const vals = sessSheet.getRange(2, 1, sessSheet.getLastRow() - 1, 1).getValues();
+      for (let i = vals.length - 1; i >= 0; i--) {
+        if (String(vals[i][0] || '').trim() === cleanToken) {
+          sessSheet.deleteRow(i + 2);
+          break;
+        }
+      }
+    }
+  } catch (_) {}
+  return { ok: true };
+}
+
+function changeUserPassword(token, oldPassword, newPassword) {
+  const user = requireUserSession_(token);
+  const oldPass = String(oldPassword || '').trim();
+  const newPass = String(newPassword || '').trim();
+  if (!newPass || newPass.length < 4) {
+    return { ok: false, message: 'Mật khẩu mới phải có ít nhất 4 ký tự.' };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = getOrCreateUsersSheet_(ss);
+    const cols = getUsersColMap_(sheet);
+    const vals = sheet.getRange(2, 1, Math.max(1, sheet.getLastRow() - 1), sheet.getLastColumn()).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      if (normalizeUserId_(vals[i][cols.cUserId]) === user.userId) {
+        if (!verifyPasswordHash_(oldPass, vals[i][cols.cPasswordHash])) {
+          return { ok: false, message: 'Mật khẩu hiện tại không đúng.' };
+        }
+        const newHash = createSaltedSha256_(newPass);
+        sheet.getRange(i + 2, cols.cPasswordHash + 1).setNumberFormat('@').setValue(newHash);
+        SpreadsheetApp.flush();
+        return { ok: true, message: 'Đổi mật khẩu thành công!' };
+      }
+    }
+    return { ok: false, message: 'Không tìm thấy tài khoản trong tab Users.' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ==================== PHÂN TÁCH DỮ LIỆU & DANH MỤC THEO USER_ID ====================
+
+function ensureUserIdColumn_(sheet) {
+  if (!sheet) return -1;
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1).setValue('User_ID').setFontWeight('bold');
+    return 0;
+  }
+  const lastCol = Math.max(1, sheet.getLastColumn());
+  const hdr = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => normalizeHeaderKey_(h));
+  let idx = findColIndexByAliases_(hdr, ['user_id', 'userid', 'user', 'username', 'người dùng', 'tài khoản'], -1);
+  if (idx === -1) {
+    idx = lastCol;
+    sheet.getRange(1, idx + 1).setValue('User_ID').setFontWeight('bold');
+  }
+  return idx;
+}
+
+function rowBelongsToUser_(rowUserIdVal, userId) {
+  const owner = normalizeUserId_(rowUserIdVal);
+  const target = normalizeUserId_(userId);
+  if (!owner || !target) return false;
+  return owner === target;
+}
 
 function getOrCreateDanhMucSheet_(ss) {
   let sheet = findSheetByAliases_(ss, ALIASES_DANH_MUC);
@@ -40,8 +424,10 @@ function getOrCreateDanhMucSheet_(ss) {
     sheet = ss.insertSheet(SHEET_DANH_MUC);
   }
   if (sheet.getLastRow() === 0) {
-    sheet.getRange(1, 1).setValue('Tên danh mục').setFontWeight('bold');
+    sheet.getRange(1, 1, 1, HEADERS_DANH_MUC.length).setValues([HEADERS_DANH_MUC]).setFontWeight('bold');
     sheet.setFrozenRows(1);
+  } else {
+    ensureUserIdColumn_(sheet);
   }
   return sheet;
 }
@@ -57,71 +443,159 @@ function findTenDanhMucColIdx_(sheet) {
   return 0;
 }
 
-function addCustomCategory(rawCategory) {
+const USER_CATS_CACHE_PREFIX = 'USER_CATS_V1_';
+
+function invalidateUserCategoriesCache_(userId) {
+  try {
+    if (userId) {
+      CacheService.getScriptCache().remove(USER_CATS_CACHE_PREFIX + normalizeUserId_(userId));
+    }
+  } catch (_) {}
+}
+
+function getDanhMucSchemaFast_(ss) {
+  const sheet = getOrCreateDanhMucSheet_(ss);
+  const cache = CacheService.getScriptCache();
+  const key = 'SCHEMA_DANHMUC_V1';
+  try {
+    const raw = cache.get(key);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && typeof p.colIdx === 'number' && typeof p.userColIdx === 'number') {
+        return { sheet: sheet, colIdx: p.colIdx, userColIdx: p.userColIdx, lastCol: p.lastCol };
+      }
+    }
+  } catch (_) {}
+  const colIdx = findTenDanhMucColIdx_(sheet);
+  const userColIdx = ensureUserIdColumn_(sheet);
+  const lastCol = Math.max(sheet.getLastColumn(), colIdx + 1, userColIdx + 1, 2);
+  try {
+    cache.put(key, JSON.stringify({ colIdx: colIdx, userColIdx: userColIdx, lastCol: lastCol }), 21600);
+  } catch (_) {}
+  return { sheet: sheet, colIdx: colIdx, userColIdx: userColIdx, lastCol: lastCol };
+}
+
+function addCustomCategory(token, rawCategory) {
+  const user = requireUserSession_(token);
   const cat = String(rawCategory || '').replace(/[\u00A0\s]+/g, ' ').trim();
   if (!cat) {
-    return { ok: false, message: 'Vui lòng nhập tên danh mục.', categories: getAllCategoriesList_() };
+    return { ok: false, message: 'Vui lòng nhập tên danh mục.', categories: getAllCategoriesList_(user.userId) };
   }
   const lock = LockService.getScriptLock();
-  lock.waitLock(5000);
+  if (!lock.tryLock(3500)) {
+    throw new Error('Hệ thống đang bận đồng bộ danh mục, thử lại sau 1 giây.');
+  }
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const sheet = getOrCreateDanhMucSheet_(ss);
-    const colIdx = findTenDanhMucColIdx_(sheet);
-    const existing = getAllCategoriesList_();
+    const existing = getAllCategoriesList_(user.userId);
     const exists = existing.some(x => x.toLowerCase() === cat.toLowerCase());
     if (!exists) {
-      const colValues = sheet.getRange(1, colIdx + 1, Math.max(1, sheet.getLastRow()), 1).getValues();
-      let lastNonEmptyRow = 1;
-      for (let r = colValues.length - 1; r >= 1; r--) {
-        if (String(colValues[r][0] || '').trim() !== '') {
-          lastNonEmptyRow = r + 1;
-          break;
-        }
-      }
-      const targetCell = sheet.getRange(lastNonEmptyRow + 1, colIdx + 1);
-      targetCell.setNumberFormat('@');
-      targetCell.setValue(cat);
-      SpreadsheetApp.flush();
-      invalidateRecordsCache_();
+      const schema = getDanhMucSchemaFast_(ss);
+      const sheet = schema.sheet;
+      const nextRow = sheet.getLastRow() + 1;
+      const newRow = new Array(schema.lastCol).fill('');
+      newRow[schema.colIdx] = cat;
+      newRow[schema.userColIdx] = user.userId;
+      sheet.getRange(nextRow, 1, 1, schema.lastCol).setValues([newRow]);
+
+      const updatedList = existing.concat([cat]);
+      try {
+        CacheService.getScriptCache().put(
+          USER_CATS_CACHE_PREFIX + normalizeUserId_(user.userId),
+          JSON.stringify(updatedList),
+          600
+        );
+      } catch (_) {}
+      return { ok: true, category: cat, categories: updatedList };
     }
-    return { ok: true, category: cat, categories: getAllCategoriesList_() };
+    return { ok: true, category: cat, categories: existing };
   } finally {
     lock.releaseLock();
   }
 }
 
-function updateCustomCategory(oldRawCategory, newRawCategory) {
+function copyDefaultCategoriesForUser(token, sampleCategories) {
+  const user = requireUserSession_(token);
+  const defaults = Array.isArray(sampleCategories) && sampleCategories.length > 0
+    ? sampleCategories
+    : ['Hàng khô', 'Hàng lạnh', 'Sữa & Đồ uống', 'Bánh kẹo', 'Hóa mỹ phẩm'];
+  const lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const schema = getDanhMucSchemaFast_(ss);
+    const sheet = schema.sheet;
+    const existing = getAllCategoriesList_(user.userId);
+    const seen = {};
+    existing.forEach(c => { seen[c.toLowerCase()] = true; });
+
+    const rowsToAdd = [];
+    const addedNames = [];
+    defaults.forEach(raw => {
+      const clean = String(raw || '').replace(/[\u00A0\s]+/g, ' ').trim();
+      if (clean && !seen[clean.toLowerCase()]) {
+        seen[clean.toLowerCase()] = true;
+        const r = new Array(schema.lastCol).fill('');
+        r[schema.colIdx] = clean;
+        r[schema.userColIdx] = user.userId;
+        rowsToAdd.push(r);
+        addedNames.push(clean);
+      }
+    });
+
+    if (rowsToAdd.length > 0) {
+      const startRow = sheet.getLastRow() + 1;
+      sheet.getRange(startRow, 1, rowsToAdd.length, schema.lastCol).setValues(rowsToAdd);
+    }
+    const updatedList = existing.concat(addedNames);
+    try {
+      CacheService.getScriptCache().put(
+        USER_CATS_CACHE_PREFIX + normalizeUserId_(user.userId),
+        JSON.stringify(updatedList),
+        600
+      );
+    } catch (_) {}
+    return {
+      ok: true,
+      addedCount: rowsToAdd.length,
+      categories: updatedList
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function updateCustomCategory(token, oldRawCategory, newRawCategory) {
+  const user = requireUserSession_(token);
   const oldCat = String(oldRawCategory || '').replace(/[\u00A0\s]+/g, ' ').trim();
   const newCat = String(newRawCategory || '').replace(/[\u00A0\s]+/g, ' ').trim();
   if (!oldCat || !newCat) {
-    return { ok: false, message: 'Tên danh mục không được để trống.', categories: getAllCategoriesList_() };
+    return { ok: false, message: 'Tên danh mục không được để trống.', categories: getAllCategoriesList_(user.userId) };
   }
   const lock = LockService.getScriptLock();
   lock.waitLock(5000);
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const sheet = getOrCreateDanhMucSheet_(ss);
-    const colIdx = findTenDanhMucColIdx_(sheet);
+    const schema = getDanhMucSchemaFast_(ss);
+    const sheet = schema.sheet;
     const lastRow = sheet.getLastRow();
     if (lastRow < 2) {
-      return { ok: false, message: 'Chưa có danh mục nào để sửa.', categories: getAllCategoriesList_() };
+      return { ok: false, message: 'Chưa có danh mục nào để sửa.', categories: getAllCategoriesList_(user.userId) };
     }
 
-    const existing = getAllCategoriesList_();
+    const existing = getAllCategoriesList_(user.userId, true);
     const duplicate = existing.some(x => x.toLowerCase() === newCat.toLowerCase() && x.toLowerCase() !== oldCat.toLowerCase());
     if (duplicate) {
       return { ok: false, message: 'Danh mục "' + newCat + '" đã tồn tại.', categories: existing };
     }
 
-    const vals = sheet.getRange(2, colIdx + 1, lastRow - 1, 1).getValues();
+    const vals = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
     let updatedCount = 0;
     for (let i = 0; i < vals.length; i++) {
-      const cur = String(vals[i][0] || '').replace(/[\u00A0\s]+/g, ' ').trim();
+      if (!rowBelongsToUser_(vals[i][schema.userColIdx], user.userId)) continue;
+      const cur = String(vals[i][schema.colIdx] || '').replace(/[\u00A0\s]+/g, ' ').trim();
       if (cur.toLowerCase() === oldCat.toLowerCase()) {
-        const cell = sheet.getRange(i + 2, colIdx + 1);
-        cell.setNumberFormat('@');
-        cell.setValue(newCat);
+        sheet.getRange(i + 2, schema.colIdx + 1).setValue(newCat);
         updatedCount++;
       }
     }
@@ -130,10 +604,12 @@ function updateCustomCategory(oldRawCategory, newRawCategory) {
     for (let t = 0; t < targetTabs.length; t++) {
       const sh = targetTabs[t];
       if (!sh || sh.getLastRow() < 2) continue;
+      const uIdx = ensureUserIdColumn_(sh);
       const shVals = sh.getDataRange().getValues();
       const hdr = shVals[0].map(h => normalizeHeaderKey_(h));
       const cCat = findColIndexByAliases_(hdr, ['danh mục', 'danh_muc', 'tên danh mục'], 2);
       for (let r = 1; r < shVals.length; r++) {
+        if (!rowBelongsToUser_(shVals[r][uIdx], user.userId)) continue;
         const cur = String(shVals[r][cCat] || '').replace(/[\u00A0\s]+/g, ' ').trim();
         if (cur.toLowerCase() === oldCat.toLowerCase()) {
           sh.getRange(r + 1, cCat + 1).setValue(newCat);
@@ -141,22 +617,23 @@ function updateCustomCategory(oldRawCategory, newRawCategory) {
       }
     }
 
-    SpreadsheetApp.flush();
-    invalidateRecordsCache_();
+    invalidateUserCategoriesCache_(user.userId);
+    invalidateRecordsCache_(user.userId);
     return {
       ok: updatedCount > 0,
       message: updatedCount > 0 ? ('Đã cập nhật danh mục thành "' + newCat + '"') : 'Không tìm thấy danh mục cần sửa.',
-      categories: getAllCategoriesList_()
+      categories: getAllCategoriesList_(user.userId, true)
     };
   } finally {
     lock.releaseLock();
   }
 }
 
-function deleteCustomCategory(rawCategory) {
+function deleteCustomCategory(token, rawCategory) {
+  const user = requireUserSession_(token);
   const cat = String(rawCategory || '').replace(/[\u00A0\s]+/g, ' ').trim();
   if (!cat) {
-    return { ok: false, message: 'Tên danh mục không hợp lệ.', categories: getAllCategoriesList_() };
+    return { ok: false, message: 'Tên danh mục không hợp lệ.', categories: getAllCategoriesList_(user.userId) };
   }
   const lock = LockService.getScriptLock();
   lock.waitLock(5000);
@@ -164,50 +641,61 @@ function deleteCustomCategory(rawCategory) {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const sheet = findSheetByAliases_(ss, ALIASES_DANH_MUC);
     if (!sheet || sheet.getLastRow() < 2) {
-      return { ok: false, message: 'Không tìm thấy danh mục để xóa.', categories: getAllCategoriesList_() };
+      return { ok: false, message: 'Không tìm thấy danh mục để xóa.', categories: getAllCategoriesList_(user.userId) };
     }
-    const colIdx = findTenDanhMucColIdx_(sheet);
+    const schema = getDanhMucSchemaFast_(ss);
     const lastRow = sheet.getLastRow();
-    const vals = sheet.getRange(2, colIdx + 1, lastRow - 1, 1).getValues();
+    const vals = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
     let deletedCount = 0;
 
     for (let i = vals.length - 1; i >= 0; i--) {
-      const cur = String(vals[i][0] || '').replace(/[\u00A0\s]+/g, ' ').trim();
+      if (!rowBelongsToUser_(vals[i][schema.userColIdx], user.userId)) continue;
+      const cur = String(vals[i][schema.colIdx] || '').replace(/[\u00A0\s]+/g, ' ').trim();
       if (cur.toLowerCase() === cat.toLowerCase()) {
-        if (sheet.getLastColumn() <= 1) {
-          sheet.deleteRow(i + 2);
-        } else {
-          sheet.getRange(i + 2, colIdx + 1).clearContent();
-        }
+        sheet.deleteRow(i + 2);
         deletedCount++;
       }
     }
 
-    SpreadsheetApp.flush();
-    invalidateRecordsCache_();
+    invalidateUserCategoriesCache_(user.userId);
     return {
       ok: deletedCount > 0,
       message: deletedCount > 0 ? ('Đã xóa danh mục "' + cat + '"') : 'Không tìm thấy danh mục cần xóa.',
-      categories: getAllCategoriesList_()
+      categories: getAllCategoriesList_(user.userId, true)
     };
   } finally {
     lock.releaseLock();
   }
 }
 
-function getAllCategoriesList_() {
+function getAllCategoriesList_(userId, forceReload) {
+  const uid = normalizeUserId_(userId);
+  const cache = CacheService.getScriptCache();
+  const cacheKey = USER_CATS_CACHE_PREFIX + uid;
+  if (!forceReload && uid) {
+    try {
+      const raw = cache.get(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (_) {}
+  }
+
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = findSheetByAliases_(ss, ALIASES_DANH_MUC);
   if (!sheet || sheet.getLastRow() < 2) return [];
 
   const colIdx = findTenDanhMucColIdx_(sheet);
+  const userColIdx = ensureUserIdColumn_(sheet);
   const numRows = sheet.getLastRow() - 1;
-  const vals = sheet.getRange(2, colIdx + 1, numRows, 1).getValues();
+  const vals = sheet.getRange(2, 1, numRows, sheet.getLastColumn()).getValues();
   const seen = {};
   const list = [];
 
   for (let i = 0; i < vals.length; i++) {
-    const s = String(vals[i][0] || '').replace(/[\u00A0\s]+/g, ' ').trim();
+    if (!rowBelongsToUser_(vals[i][userColIdx], uid)) continue;
+    const s = String(vals[i][colIdx] || '').replace(/[\u00A0\s]+/g, ' ').trim();
     if (!s) continue;
     const key = s.toLowerCase();
     if (!seen[key]) {
@@ -215,8 +703,15 @@ function getAllCategoriesList_() {
       list.push(s);
     }
   }
+  if (uid) {
+    try {
+      cache.put(cacheKey, JSON.stringify(list), 600);
+    } catch (_) {}
+  }
   return list;
 }
+
+// ==================== CACHE MASTER_TRACUU (DÙNG CHUNG) ====================
 
 function clearMasterTraCuuCacheInternal_() {
   const cache = CacheService.getScriptCache();
@@ -281,17 +776,21 @@ function readMasterCache_() {
   }
 }
 
-function invalidateRecordsCache_() {
+function invalidateRecordsCache_(userId) {
   try {
-    CacheService.getScriptCache().remove(RECORDS_CACHE_KEY);
+    if (userId) {
+      const uid = normalizeUserId_(userId);
+      CacheService.getScriptCache().removeAll([RECORDS_CACHE_PREFIX + uid, 'DUP_IDX_V1_' + uid]);
+    }
   } catch (_) {}
 }
 
-function getCachedRecordsAndEvents_(ss, tz, forceReload) {
+function getCachedRecordsAndEvents_(ss, tz, userId, forceReload) {
   const cache = CacheService.getScriptCache();
+  const cacheKey = RECORDS_CACHE_PREFIX + normalizeUserId_(userId);
   if (!forceReload) {
     try {
-      const raw = cache.get(RECORDS_CACHE_KEY);
+      const raw = cache.get(cacheKey);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.records) && Array.isArray(parsed.events)) {
@@ -300,26 +799,39 @@ function getCachedRecordsAndEvents_(ss, tz, forceReload) {
       }
     } catch (_) {}
   }
-  const fresh = collectRecordsAndEvents_(ss, tz);
+  const fresh = collectRecordsAndEvents_(ss, tz, userId);
   try {
     const serialized = JSON.stringify(fresh);
     if (serialized && serialized.length < 95000) {
-      cache.put(RECORDS_CACHE_KEY, serialized, RECORDS_CACHE_TTL);
+      cache.put(cacheKey, serialized, RECORDS_CACHE_TTL);
     }
   } catch (_) {}
   return fresh;
 }
 
+// ==================== MENU & TRIGGERS ====================
+
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('Quản lý HSD')
-    .addItem('Chuẩn hóa tiêu đề cột & Tạo tab Lịch', 'refreshCalendarSheet')
-    .addItem('Đồng bộ nhắc trước 10 ngày lên Google Calendar (Android)', 'syncAndroidRemindersNow')
-    .addItem('Bật tự động kiểm tra thông báo 07:00 hàng ngày', 'setupDailyAndroidTrigger')
+    .createMenu('Quản lý HSD (Multi-User)')
+    .addItem('Kiểm tra & Chuẩn hóa cột User_ID', 'initializeMultiUserSchema')
     .addItem('Làm ấm cache Master_TraCuu ngay', 'warmUpMasterTraCuuCacheMenu')
     .addItem('Làm mới bộ nhớ đệm Master_TraCuu', 'clearMasterTraCuuCache')
     .addItem('Kiểm tra tab Master_TraCuu', 'testMasterBarcodeConnection')
     .addToUi();
+}
+
+function initializeMultiUserSchema() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  getOrCreateUsersSheet_(ss);
+  getOrCreateSessionsSheet_(ss);
+  const xtSheet = getOrCreateSheet_(ss, SHEET_XUAT_TRA, ALIASES_XUAT_TRA, HEADERS_XUAT_TRA);
+  const koXtSheet = getOrCreateSheet_(ss, SHEET_KO_XUAT_TRA, ALIASES_KO_XUAT_TRA, HEADERS_KO_XUAT_TRA);
+  const dmSheet = getOrCreateDanhMucSheet_(ss);
+  ensureUserIdColumn_(xtSheet);
+  ensureUserIdColumn_(koXtSheet);
+  ensureUserIdColumn_(dmSheet);
+  SpreadsheetApp.getUi().alert('Đã kiểm tra & chuẩn hóa xong các tab Users, Sessions và cột User_ID!');
 }
 
 function clearMasterTraCuuCache() {
@@ -350,61 +862,9 @@ function testMasterBarcodeConnection() {
   );
 }
 
-function onEdit(e) {
-  if (!e || !e.range) return;
-  const sheet = e.range.getSheet();
-  const sheetName = sheet.getName().trim().toLowerCase();
-  const isLich = ALIASES_LICH.map(a => a.toLowerCase()).indexOf(sheetName) !== -1;
-  if (isLich) {
-    const r = e.range.getRow();
-    const c = e.range.getColumn();
-    if (r === 2 && (c === 2 || c === 4 || c === 6)) {
-      renderCalendarSheet_(e.source);
-    }
-  }
-}
-
-function refreshCalendarSheet() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const xtSheet = findSheetByAliases_(ss, ALIASES_XUAT_TRA);
-  const koXtSheet = findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
-  if (xtSheet) normalizeSheetHeaders_(xtSheet);
-  if (koXtSheet) normalizeSheetHeaders_(koXtSheet);
-  invalidateRecordsCache_();
-  renderCalendarSheet_(ss);
-}
-
-function syncAndroidRemindersNow() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
-  const count = syncAndroidCalendarEvents_(ss, tz);
-  SpreadsheetApp.getUi().alert('Đã đồng bộ ' + count + ' lời nhắc trước 10 ngày lên Google Calendar ("' + ANDROID_CALENDAR_NAME + '") cho điện thoại Android!');
-}
-
-function setupDailyAndroidTrigger() {
-  const triggers = ScriptApp.getProjectTriggers();
-  triggers.forEach(t => {
-    if (t.getHandlerFunction() === 'dailyAndroidReminderJob') {
-      ScriptApp.deleteTrigger(t);
-    }
-  });
-  ScriptApp.newTrigger('dailyAndroidReminderJob')
-    .timeBased()
-    .everyDays(1)
-    .atHour(7)
-    .create();
-  SpreadsheetApp.getUi().alert('Đã bật tự động đồng bộ nhắc nhở Android lúc 07:00 sáng hàng ngày.');
-}
-
-function dailyAndroidReminderJob() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
-  syncAndroidCalendarEvents_(ss, tz);
-}
-
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('Quản lý HSD & Xuất trả')
+    .setTitle('Quản lý HSD & Xuất trả (Multi-User)')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
@@ -480,7 +940,8 @@ function findColIndexByAliases_(normHeaders, aliases, fallback) {
   return fallback;
 }
 
-function warmUpMasterTraCuuCache(forceReload) {
+function warmUpMasterTraCuuCache(token, forceReload) {
+  requireUserSession_(token);
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(2000)) {
     return { ok: true, skipped: true };
@@ -503,27 +964,38 @@ function warmUpMasterTraCuuCache(forceReload) {
 }
 
 function warmUpMasterTraCuuCacheMenu() {
-  const res = warmUpMasterTraCuuCache(true);
-  if (res && res.ok) {
-    SpreadsheetApp.getUi().alert('Đã làm ấm cache Master_TraCuu (' + (res.totalRows || 0) + ' mã) lúc ' + (res.updatedAt || ''));
-  } else {
-    SpreadsheetApp.getUi().alert((res && res.message) || 'Không thể làm ấm cache.');
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const masterSheet = findMasterTraCuuSheet_(ss);
+  if (!masterSheet) {
+    SpreadsheetApp.getUi().alert('Không tìm thấy tab "' + SHEET_MASTER_TRACUU + '".');
+    return;
   }
+  const rows = loadMasterTraCuuRows_(masterSheet, true);
+  SpreadsheetApp.getUi().alert('Đã làm ấm cache Master_TraCuu (' + rows.length + ' mã)');
 }
 
-function getInitialData(forceReload) {
+// ==================== API CHÍNH (DỮ LIỆU & DANH MỤC RIÊNG THEO USER_ID) ====================
+
+function getInitialData(token, forceReload) {
+  const user = requireUserSession_(token);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
   const reload = Boolean(forceReload);
 
   if (reload) {
-    invalidateRecordsCache_();
+    invalidateRecordsCache_(user.userId);
   }
 
   const xtSheet = findSheetByAliases_(ss, ALIASES_XUAT_TRA);
   const koXtSheet = findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
-  if (xtSheet) normalizeSheetHeaders_(xtSheet);
-  if (koXtSheet) normalizeSheetHeaders_(koXtSheet);
+  if (xtSheet) {
+    normalizeSheetHeaders_(xtSheet);
+    ensureUserIdColumn_(xtSheet);
+  }
+  if (koXtSheet) {
+    normalizeSheetHeaders_(koXtSheet);
+    ensureUserIdColumn_(koXtSheet);
+  }
 
   const masterSheet = findMasterTraCuuSheet_(ss);
   const masterRows = loadMasterTraCuuRows_(masterSheet, reload);
@@ -537,7 +1009,7 @@ function getInitialData(forceReload) {
   const masterProducts = masterRows.map(item => ({
     barcode: item.gtin || item.vatTu,
     name: item.posDesc,
-    category: item.uom || 'POS',
+    category: '', // Không gán UOM làm danh mục riêng của user
     vatTu: item.vatTu,
     price: item.price,
     uom: item.uom,
@@ -546,7 +1018,7 @@ function getInitialData(forceReload) {
     fromMaster: true
   }));
 
-  const parsed = getCachedRecordsAndEvents_(ss, tz, reload);
+  const parsed = getCachedRecordsAndEvents_(ss, tz, user.userId, reload);
   const seenBarcodes = {};
   masterProducts.forEach(p => {
     if (p.barcode) seenBarcodes[p.barcode] = p;
@@ -559,14 +1031,15 @@ function getInitialData(forceReload) {
     if (seenBarcodes[matchKey]) {
       seenBarcodes[matchKey].latestHsd = rec.hsdDisplay;
       seenBarcodes[matchKey].returnDays = rec.returnDays;
+      if (rec.category) seenBarcodes[matchKey].category = rec.category;
     } else {
       const fallbackItem = {
         barcode: rec.barcode,
         name: rec.name,
-        category: rec.category || 'POS',
+        category: rec.category || '',
         vatTu: '',
         price: '',
-        uom: rec.category || '',
+        uom: '',
         latestHsd: rec.hsdDisplay,
         returnDays: rec.returnDays,
         fromMaster: false
@@ -577,16 +1050,18 @@ function getInitialData(forceReload) {
   });
 
   return {
+    user: user,
     products: masterProducts,
     history: parsed.records.slice().reverse(),
     calendarEvents: parsed.events,
-    categories: getAllCategoriesList_(),
+    categories: getAllCategoriesList_(user.userId, reload),
     masterInfo: masterInfo,
     masterWarning: masterSheet ? '' : ('Không tìm thấy tab "' + SHEET_MASTER_TRACUU + '".')
   };
 }
 
-function lookupBarcodeInMaster(rawCode) {
+function lookupBarcodeInMaster(token, rawCode) {
+  const user = requireUserSession_(token);
   const code = String(rawCode || '').replace(/[\u00A0\s]+/g, '').trim();
   if (!code) {
     return { found: false, message: 'Vui lòng nhập hoặc quét mã barcode.' };
@@ -616,24 +1091,26 @@ function lookupBarcodeInMaster(rawCode) {
   const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
   let prevReturnDays = null;
   let prevHsd = '';
+  let prevCategory = '';
   let sheetFallbackProduct = null;
 
   if (matchedItem || !masterSheet) {
-    const parsed = getCachedRecordsAndEvents_(ss, tz, false);
+    const parsed = getCachedRecordsAndEvents_(ss, tz, user.userId, false);
     for (let i = parsed.records.length - 1; i >= 0; i--) {
       const rec = parsed.records[i];
       const recClean = String(rec.barcode || '').replace(/^0+/, '');
       if (rec.barcode === code || (cleanTarget && recClean === cleanTarget)) {
         prevReturnDays = rec.returnDays;
         prevHsd = rec.hsdDisplay;
+        prevCategory = rec.category || '';
         sheetFallbackProduct = {
           barcode: rec.barcode || code,
           name: rec.name,
-          category: rec.category || 'POS',
+          category: prevCategory,
           vatTu: '',
           nhaMay: '',
           price: '',
-          uom: rec.category || '',
+          uom: '',
           latestHsd: prevHsd,
           returnDays: prevReturnDays,
           fromMaster: false
@@ -647,7 +1124,7 @@ function lookupBarcodeInMaster(rawCode) {
     if (!masterSheet && sheetFallbackProduct) {
       return {
         found: true,
-        fileName: 'Dữ liệu đã lưu trên Sheets',
+        fileName: 'Dữ liệu đã lưu của ' + user.displayName,
         updatedAt: '',
         product: sheetFallbackProduct
       };
@@ -673,7 +1150,7 @@ function lookupBarcodeInMaster(rawCode) {
     product: {
       barcode: matchedItem.gtin || code,
       name: matchedItem.posDesc,
-      category: matchedItem.uom || 'POS',
+      category: prevCategory,
       vatTu: matchedItem.vatTu,
       nhaMay: '',
       price: matchedItem.price,
@@ -711,9 +1188,99 @@ function formatBarcodeCell_(val) {
   return String(val).replace(/[\u00A0\s]+/g, '').trim().replace(/\.0$/, '');
 }
 
-function saveHsdRecord(payload) {
+function getSheetSchemaFast_(ss, sheet, defaultHeaders) {
+  const name = sheet.getName();
+  const cache = CacheService.getScriptCache();
+  const cacheKey = 'SCHEMA_V1_' + name;
+  try {
+    const raw = cache.get(cacheKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.uCol === 'number' && parsed.uCol >= 0) {
+        return parsed;
+      }
+    }
+  } catch (_) {}
+
+  if (sheet.getLastRow() === 0 && defaultHeaders && defaultHeaders.length > 0) {
+    sheet.getRange(1, 1, 1, defaultHeaders.length).setValues([defaultHeaders]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  const uCol = ensureUserIdColumn_(sheet);
+  const lastCol = Math.max(1, sheet.getLastColumn());
+  const hdr = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h || '').trim());
+  const schema = {
+    uCol: uCol,
+    lastCol: lastCol,
+    cBc: colIdx_(hdr, ['Barcode'], 0),
+    cName: colIdx_(hdr, ['Tên sản phẩm', 'Ten_SP'], 1),
+    cCat: colIdx_(hdr, ['Danh mục', 'Danh_Muc'], 2),
+    cRetDate: colIdx_(hdr, ['Ngày dự tính', 'Ngay_Xuat_Tra'], 3),
+    cHsd: colIdx_(hdr, ['HSD', 'Hạn sử dụng'], name === SHEET_XUAT_TRA ? 4 : 3),
+    cStatus: colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], name === SHEET_XUAT_TRA ? 5 : 4)
+  };
+  try {
+    cache.put(cacheKey, JSON.stringify(schema), 21600);
+  } catch (_) {}
+  return schema;
+}
+
+function getUserDuplicateIndex_(ss, tz, userId, forceRebuild) {
+  const cache = CacheService.getScriptCache();
+  const key = 'DUP_IDX_V1_' + normalizeUserId_(userId);
+  if (!forceRebuild) {
+    try {
+      const raw = cache.get(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch (_) {}
+  }
+
+  const parsed = getCachedRecordsAndEvents_(ss, tz, userId, Boolean(forceRebuild));
+  const idx = { xt: {}, koxt: {} };
+  (parsed.records || []).forEach(rec => {
+    const bcClean = formatBarcodeCell_(rec.barcode).replace(/^0+/, '');
+    const hsdDisp = String(rec.hsdDisplay || '').trim();
+    if (!bcClean || !hsdDisp) return;
+    const mapKey = bcClean + '|' + hsdDisp;
+    if (rec.isReturnable) {
+      idx.xt[mapKey] = String(rec.retDisplay || '').trim();
+    } else {
+      idx.koxt[mapKey] = true;
+    }
+  });
+
+  try {
+    const json = JSON.stringify(idx);
+    if (json.length < 90000) cache.put(key, json, 600);
+  } catch (_) {}
+  return idx;
+}
+
+function updateUserDuplicateIndex_(userId, isReturnable, barcode, hsdDisplay, retDisplay) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const key = 'DUP_IDX_V1_' + normalizeUserId_(userId);
+    const raw = cache.get(key);
+    if (!raw) return;
+    const idx = JSON.parse(raw);
+    const bcClean = formatBarcodeCell_(barcode).replace(/^0+/, '');
+    const mapKey = bcClean + '|' + String(hsdDisplay || '').trim();
+    if (isReturnable) {
+      idx.xt[mapKey] = String(retDisplay || '').trim();
+    } else {
+      idx.koxt[mapKey] = true;
+    }
+    cache.put(key, JSON.stringify(idx), 600);
+  } catch (_) {}
+}
+
+function saveHsdRecord(token, payload) {
+  const user = requireUserSession_(token);
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(4000)) {
+  if (!lock.tryLock(3500)) {
     throw new Error('Hệ thống đang bận đồng bộ, vui lòng thử lại sau 2 giây.');
   }
   try {
@@ -752,102 +1319,98 @@ function saveHsdRecord(payload) {
       };
     }
 
+    const dupIdx = getUserDuplicateIndex_(ss, tz, user.userId, false);
+    const bcClean = formatBarcodeCell_(barcode).replace(/^0+/, '');
+    const nameClean = String(name || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+    const mapKey = (bcClean || nameClean) + '|' + hsdDisplay;
+
+    // Kiểm tra trùng CHÉO trên cả 2 bảng (Xuất trả & Ko Xuất trả) theo (Barcode + HSD)
+    const existsInXt = Object.prototype.hasOwnProperty.call(dupIdx.xt, mapKey);
+    const existsInKoXt = Boolean(dupIdx.koxt[mapKey]);
+
+    if (existsInXt) {
+      const existingRetDisp = dupIdx.xt[mapKey];
+      if (!hasReturn) {
+        return {
+          ok: false,
+          wrongMailDate: true,
+          targetSheet: SHEET_XUAT_TRA,
+          message: 'Trùng sản phẩm & khác ngày xuất trả! Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã được lưu ở bảng "Xuất trả" với ngày báo mail ' + (existingRetDisp || '(trống)') + '.'
+        };
+      }
+      if (existingRetDisp === retDisplay) {
+        return {
+          ok: false,
+          duplicate: true,
+          targetSheet: SHEET_XUAT_TRA,
+          message: 'Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ', Ngày báo mail: ' + retDisplay + ') đã được bạn báo trước đó.'
+        };
+      } else {
+        return {
+          ok: false,
+          wrongMailDate: true,
+          targetSheet: SHEET_XUAT_TRA,
+          message: 'Sai ngày xuất trả! Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã được lưu với ngày báo mail ' + (existingRetDisp || '(trống)') + ', khác với ngày vừa nhập (' + retDisplay + ').'
+        };
+      }
+    }
+
+    if (existsInKoXt) {
+      if (hasReturn) {
+        return {
+          ok: false,
+          wrongMailDate: true,
+          targetSheet: SHEET_KO_XUAT_TRA,
+          message: 'Trùng sản phẩm & khác ngày xuất trả! Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã tồn tại ở bảng "Ko Xuất trả" (không có ngày xuất trả).'
+        };
+      }
+      return {
+        ok: false,
+        duplicate: true,
+        targetSheet: SHEET_KO_XUAT_TRA,
+        message: 'Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã được bạn báo trước đó.'
+      };
+    }
+
     let targetSheet;
     let recordId;
 
     if (hasReturn) {
       targetSheet = ss.getSheetByName(SHEET_XUAT_TRA) || getOrCreateSheet_(ss, SHEET_XUAT_TRA, ALIASES_XUAT_TRA, HEADERS_XUAT_TRA);
-      if (targetSheet.getLastRow() > 1) {
-        const vals = targetSheet.getDataRange().getValues();
-        const hdr = vals[0].map(h => String(h || '').trim());
-        const cBc = colIdx_(hdr, ['Barcode'], 0);
-        const cRetDate = colIdx_(hdr, ['Ngày dự tính', 'Ngay_Xuat_Tra'], 3);
-        const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 4);
-        const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 5);
-        for (let i = 1; i < vals.length; i++) {
-          const rBc = formatBarcodeCell_(vals[i][cBc]);
-          const rHsdIso = parseSheetDateToIso_(vals[i][cHsd], tz);
-          const rRetIso = parseSheetDateToIso_(vals[i][cRetDate], tz);
-          if (barcodesMatch_(rBc, barcode) && rHsdIso === hsdIso) {
-            const existingRetDisp = rRetIso ? formatIsoToDisplay_(rRetIso) : '';
-            if (rRetIso === retIso) {
-              return {
-                ok: false,
-                duplicate: true,
-                targetSheet: targetSheet.getName(),
-                message: 'Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ', Ngày báo mail: ' + retDisplay + ') đã được báo trước đó trong tab "' + targetSheet.getName() + '".',
-                existingInfo: {
-                  barcode: barcode,
-                  name: name,
-                  hsdDisplay: hsdDisplay,
-                  retDisplay: retDisplay,
-                  statusText: String(vals[i][cStatus] || '').trim()
-                }
-              };
-            } else {
-              return {
-                ok: false,
-                wrongMailDate: true,
-                targetSheet: targetSheet.getName(),
-                message: 'Sai ngày báo mail! Sản phẩm "' + name + '" (HSD: ' + hsdDisplay + ') đã được báo với ngày báo mail đúng là ' + (existingRetDisp || '(trống)') + ', không phải ' + retDisplay + '.',
-                existingInfo: {
-                  barcode: barcode,
-                  name: name,
-                  hsdDisplay: hsdDisplay,
-                  expectedRetDisplay: existingRetDisp,
-                  inputRetDisplay: retDisplay
-                }
-              };
-            }
-          }
-        }
-      }
-
+      const schema = getSheetSchemaFast_(ss, targetSheet, HEADERS_XUAT_TRA);
       const nextRow = targetSheet.getLastRow() + 1;
       recordId = 'XT_' + nextRow;
       const statusMerged = formatMergedReturnStatus_('', '');
-      const xtRow = [barcode, name, category, retDate, hsdDate, statusMerged];
-      targetSheet.getRange(nextRow, 1, 1, xtRow.length)
-        .setValues([xtRow])
-        .setNumberFormats([['@', '@', '@', 'dd/MM/yyyy', 'dd/MM/yyyy', '@']]);
+      const numCols = Math.max(schema.lastCol, schema.uCol + 1, 7);
+      const xtRow = new Array(numCols).fill('');
+      xtRow[0] = barcode;
+      xtRow[1] = name;
+      xtRow[2] = category;
+      xtRow[3] = retDate;
+      xtRow[4] = hsdDate;
+      xtRow[5] = statusMerged;
+      xtRow[schema.uCol] = user.userId;
+
+      targetSheet.getRange(nextRow, 1, 1, numCols).setValues([xtRow]);
     } else {
       targetSheet = ss.getSheetByName(SHEET_KO_XUAT_TRA) || getOrCreateSheet_(ss, SHEET_KO_XUAT_TRA, ALIASES_KO_XUAT_TRA, HEADERS_KO_XUAT_TRA);
-      if (targetSheet.getLastRow() > 1) {
-        const vals = targetSheet.getDataRange().getValues();
-        const hdr = vals[0].map(h => String(h || '').trim());
-        const cBc = colIdx_(hdr, ['Barcode'], 0);
-        const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 3);
-        const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 4);
-        for (let i = 1; i < vals.length; i++) {
-          const rBc = formatBarcodeCell_(vals[i][cBc]);
-          const rHsdIso = parseSheetDateToIso_(vals[i][cHsd], tz);
-          if (barcodesMatch_(rBc, barcode) && rHsdIso === hsdIso) {
-            return {
-              ok: false,
-              duplicate: true,
-              targetSheet: targetSheet.getName(),
-              message: 'Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã được báo trước đó trong tab "' + targetSheet.getName() + '".',
-              existingInfo: {
-                barcode: barcode,
-                name: name,
-                hsdDisplay: hsdDisplay,
-                retDisplay: '',
-                statusText: String(vals[i][cStatus] || '').trim()
-              }
-            };
-          }
-        }
-      }
-
+      const schema = getSheetSchemaFast_(ss, targetSheet, HEADERS_KO_XUAT_TRA);
       const nextRow = targetSheet.getLastRow() + 1;
       recordId = 'KOXT_' + nextRow;
-      const koXtRow = [barcode, name, category, hsdDate, ''];
-      targetSheet.getRange(nextRow, 1, 1, koXtRow.length)
-        .setValues([koXtRow])
-        .setNumberFormats([['@', '@', '@', 'dd/MM/yyyy', '@']]);
+      const numCols = Math.max(schema.lastCol, schema.uCol + 1, 6);
+      const koXtRow = new Array(numCols).fill('');
+      koXtRow[0] = barcode;
+      koXtRow[1] = name;
+      koXtRow[2] = category;
+      koXtRow[3] = hsdDate;
+      koXtRow[4] = '';
+      koXtRow[schema.uCol] = user.userId;
+
+      targetSheet.getRange(nextRow, 1, 1, numCols).setValues([koXtRow]);
     }
 
-    invalidateRecordsCache_();
+    updateUserDuplicateIndex_(user.userId, hasReturn, barcode, hsdDisplay, retDisplay);
+    invalidateRecordsCache_(user.userId);
     const createdAt = Utilities.formatDate(now, tz, 'dd/MM/yyyy HH:mm');
 
     const createdEvents = [];
@@ -915,7 +1478,8 @@ function saveHsdRecord(payload) {
   }
 }
 
-function syncCalendarAndRemindersInBackground(skipGoogleCalendar) {
+function syncCalendarAndRemindersInBackground(token, skipGoogleCalendar) {
+  const user = requireUserSession_(token);
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(1500)) {
     return { ok: true, skipped: true };
@@ -923,10 +1487,9 @@ function syncCalendarAndRemindersInBackground(skipGoogleCalendar) {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
-    renderCalendarSheet_(ss);
     if (!skipGoogleCalendar) {
       try {
-        syncAndroidCalendarEvents_(ss, tz);
+        syncAndroidCalendarEvents_(ss, tz, user.userId);
       } catch (_) {}
     }
     return { ok: true };
@@ -935,7 +1498,8 @@ function syncCalendarAndRemindersInBackground(skipGoogleCalendar) {
   }
 }
 
-function updateEventStatus(recordId, eventType, newStatus, meta) {
+function updateEventStatus(token, recordId, eventType, newStatus, meta) {
+  const user = requireUserSession_(token);
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
@@ -951,29 +1515,37 @@ function updateEventStatus(recordId, eventType, newStatus, meta) {
     if (prefix === 'XT' && Number.isInteger(rowIdx) && rowIdx >= 2) {
       const xtSheet = findSheetByAliases_(ss, ALIASES_XUAT_TRA);
       if (xtSheet && rowIdx <= xtSheet.getLastRow()) {
-        const hdr = xtSheet.getRange(1, 1, 1, xtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-        const cBc = colIdx_(hdr, ['Barcode'], 0);
-        const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 5);
-        const rowBc = formatBarcodeCell_(xtSheet.getRange(rowIdx, cBc + 1).getValue());
-        if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
-          const curRaw = xtSheet.getRange(rowIdx, cStatus + 1).getValue();
-          const parsedSt = parseMergedReturnStatus_(curRaw);
-          if (eventType === 'green') parsedSt.green = newStatus;
-          else parsedSt.red = newStatus;
-          xtSheet.getRange(rowIdx, cStatus + 1).setValue(formatMergedReturnStatus_(parsedSt.green, parsedSt.red));
-          updated = true;
+        const uCol = ensureUserIdColumn_(xtSheet);
+        const rowOwner = xtSheet.getRange(rowIdx, uCol + 1).getValue();
+        if (rowBelongsToUser_(rowOwner, user.userId)) {
+          const hdr = xtSheet.getRange(1, 1, 1, xtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+          const cBc = colIdx_(hdr, ['Barcode'], 0);
+          const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 5);
+          const rowBc = formatBarcodeCell_(xtSheet.getRange(rowIdx, cBc + 1).getValue());
+          if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
+            const curRaw = xtSheet.getRange(rowIdx, cStatus + 1).getValue();
+            const parsedSt = parseMergedReturnStatus_(curRaw);
+            if (eventType === 'green') parsedSt.green = newStatus;
+            else parsedSt.red = newStatus;
+            xtSheet.getRange(rowIdx, cStatus + 1).setValue(formatMergedReturnStatus_(parsedSt.green, parsedSt.red));
+            updated = true;
+          }
         }
       }
     } else if (prefix === 'KOXT' && Number.isInteger(rowIdx) && rowIdx >= 2) {
       const koXtSheet = findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
       if (koXtSheet && rowIdx <= koXtSheet.getLastRow()) {
-        const hdr = koXtSheet.getRange(1, 1, 1, koXtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-        const cBc = colIdx_(hdr, ['Barcode'], 0);
-        const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 4);
-        const rowBc = formatBarcodeCell_(koXtSheet.getRange(rowIdx, cBc + 1).getValue());
-        if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
-          koXtSheet.getRange(rowIdx, cStatus + 1).setValue(statusCodeToLabel_(newStatus));
-          updated = true;
+        const uCol = ensureUserIdColumn_(koXtSheet);
+        const rowOwner = koXtSheet.getRange(rowIdx, uCol + 1).getValue();
+        if (rowBelongsToUser_(rowOwner, user.userId)) {
+          const hdr = koXtSheet.getRange(1, 1, 1, koXtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+          const cBc = colIdx_(hdr, ['Barcode'], 0);
+          const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 4);
+          const rowBc = formatBarcodeCell_(koXtSheet.getRange(rowIdx, cBc + 1).getValue());
+          if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
+            koXtSheet.getRange(rowIdx, cStatus + 1).setValue(statusCodeToLabel_(newStatus));
+            updated = true;
+          }
         }
       }
     }
@@ -984,12 +1556,14 @@ function updateEventStatus(recordId, eventType, newStatus, meta) {
 
       const xtSheet = findSheetByAliases_(ss, ALIASES_XUAT_TRA);
       if (xtSheet && xtSheet.getLastRow() > 1) {
+        const uCol = ensureUserIdColumn_(xtSheet);
         const vals = xtSheet.getDataRange().getValues();
         const hdr = vals[0].map(h => String(h).trim());
         const cBc = colIdx_(hdr, ['Barcode'], 0);
         const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 4);
         const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 5);
         for (let i = vals.length - 1; i >= 1; i--) {
+          if (!rowBelongsToUser_(vals[i][uCol], user.userId)) continue;
           const rBc = formatBarcodeCell_(vals[i][cBc]);
           const rHsdIso = parseSheetDateToIso_(vals[i][cHsd], tz);
           const rHsdDisp = rHsdIso ? formatIsoToDisplay_(rHsdIso) : '';
@@ -1007,12 +1581,14 @@ function updateEventStatus(recordId, eventType, newStatus, meta) {
       if (!updated) {
         const koXtSheet = findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
         if (koXtSheet && koXtSheet.getLastRow() > 1) {
+          const uCol = ensureUserIdColumn_(koXtSheet);
           const vals = koXtSheet.getDataRange().getValues();
           const hdr = vals[0].map(h => String(h).trim());
           const cBc = colIdx_(hdr, ['Barcode'], 0);
           const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 3);
           const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 4);
           for (let i = vals.length - 1; i >= 1; i--) {
+            if (!rowBelongsToUser_(vals[i][uCol], user.userId)) continue;
             const rBc = formatBarcodeCell_(vals[i][cBc]);
             const rHsdIso = parseSheetDateToIso_(vals[i][cHsd], tz);
             const rHsdDisp = rHsdIso ? formatIsoToDisplay_(rHsdIso) : '';
@@ -1029,19 +1605,20 @@ function updateEventStatus(recordId, eventType, newStatus, meta) {
     if (!updated) {
       return {
         ok: false,
-        message: 'Không tìm thấy dòng tương ứng trên Google Sheets (ID: ' + rawId + '). Hãy bấm nút Làm mới (Sync).'
+        message: 'Không tìm thấy dòng thuộc tài khoản của bạn trên Google Sheets. Hãy bấm Sync.'
       };
     }
 
     SpreadsheetApp.flush();
-    invalidateRecordsCache_();
+    invalidateRecordsCache_(user.userId);
     return { ok: true, status: newStatus };
   } finally {
     lock.releaseLock();
   }
 }
 
-function deleteHsdRecord(recordId, meta) {
+function deleteHsdRecord(token, recordId, meta) {
+  const user = requireUserSession_(token);
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
@@ -1057,23 +1634,31 @@ function deleteHsdRecord(recordId, meta) {
     if (prefix === 'XT' && Number.isInteger(rowIdx) && rowIdx >= 2) {
       const xtSheet = findSheetByAliases_(ss, ALIASES_XUAT_TRA);
       if (xtSheet && rowIdx <= xtSheet.getLastRow()) {
-        const hdr = xtSheet.getRange(1, 1, 1, xtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-        const cBc = colIdx_(hdr, ['Barcode'], 0);
-        const rowBc = formatBarcodeCell_(xtSheet.getRange(rowIdx, cBc + 1).getValue());
-        if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
-          xtSheet.deleteRow(rowIdx);
-          deletedAny = true;
+        const uCol = ensureUserIdColumn_(xtSheet);
+        const rowOwner = xtSheet.getRange(rowIdx, uCol + 1).getValue();
+        if (rowBelongsToUser_(rowOwner, user.userId)) {
+          const hdr = xtSheet.getRange(1, 1, 1, xtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+          const cBc = colIdx_(hdr, ['Barcode'], 0);
+          const rowBc = formatBarcodeCell_(xtSheet.getRange(rowIdx, cBc + 1).getValue());
+          if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
+            xtSheet.deleteRow(rowIdx);
+            deletedAny = true;
+          }
         }
       }
     } else if (prefix === 'KOXT' && Number.isInteger(rowIdx) && rowIdx >= 2) {
       const koXtSheet = findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
       if (koXtSheet && rowIdx <= koXtSheet.getLastRow()) {
-        const hdr = koXtSheet.getRange(1, 1, 1, koXtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-        const cBc = colIdx_(hdr, ['Barcode'], 0);
-        const rowBc = formatBarcodeCell_(koXtSheet.getRange(rowIdx, cBc + 1).getValue());
-        if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
-          koXtSheet.deleteRow(rowIdx);
-          deletedAny = true;
+        const uCol = ensureUserIdColumn_(koXtSheet);
+        const rowOwner = koXtSheet.getRange(rowIdx, uCol + 1).getValue();
+        if (rowBelongsToUser_(rowOwner, user.userId)) {
+          const hdr = koXtSheet.getRange(1, 1, 1, koXtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+          const cBc = colIdx_(hdr, ['Barcode'], 0);
+          const rowBc = formatBarcodeCell_(koXtSheet.getRange(rowIdx, cBc + 1).getValue());
+          if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
+            koXtSheet.deleteRow(rowIdx);
+            deletedAny = true;
+          }
         }
       }
     }
@@ -1088,8 +1673,10 @@ function deleteHsdRecord(recordId, meta) {
       for (let t = 0; t < targetSheets.length && !deletedAny; t++) {
         const sh = targetSheets[t].sh;
         if (!sh || sh.getLastRow() <= 1) continue;
+        const uCol = ensureUserIdColumn_(sh);
         const vals = sh.getDataRange().getValues();
         for (let i = vals.length - 1; i >= 1; i--) {
+          if (!rowBelongsToUser_(vals[i][uCol], user.userId)) continue;
           const rBc = formatBarcodeCell_(vals[i][0]);
           const rHsdIso = parseSheetDateToIso_(vals[i][targetSheets[t].hsdCol], tz);
           const rHsdDisp = rHsdIso ? formatIsoToDisplay_(rHsdIso) : '';
@@ -1104,7 +1691,7 @@ function deleteHsdRecord(recordId, meta) {
 
     if (deletedAny) {
       SpreadsheetApp.flush();
-      invalidateRecordsCache_();
+      invalidateRecordsCache_(user.userId);
     }
 
     return { ok: deletedAny };
@@ -1113,12 +1700,15 @@ function deleteHsdRecord(recordId, meta) {
   }
 }
 
-function collectRecordsAndEvents_(ss, tz) {
+// ==================== LỌC DỮ LIỆU RIÊNG THEO TỪNG USER_ID ====================
+
+function collectRecordsAndEvents_(ss, tz, userId) {
   const records = [];
   const events = [];
 
   const koXtSheet = findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
   if (koXtSheet && koXtSheet.getLastRow() > 1) {
+    const uCol = ensureUserIdColumn_(koXtSheet);
     const vals = koXtSheet.getDataRange().getValues();
     const hdr = vals[0].map(h => String(h || '').trim());
     const cBc = colIdx_(hdr, ['Barcode'], 0);
@@ -1129,6 +1719,7 @@ function collectRecordsAndEvents_(ss, tz) {
 
     for (let i = 1; i < vals.length; i++) {
       const r = vals[i];
+      if (!rowBelongsToUser_(r[uCol], userId)) continue;
       const name = String(r[cName] || '').trim();
       if (!name) continue;
       const hsdIso = parseSheetDateToIso_(r[cHsd], tz);
@@ -1179,6 +1770,7 @@ function collectRecordsAndEvents_(ss, tz) {
 
   const xtSheet = findSheetByAliases_(ss, ALIASES_XUAT_TRA);
   if (xtSheet && xtSheet.getLastRow() > 1) {
+    const uCol = ensureUserIdColumn_(xtSheet);
     const vals = xtSheet.getDataRange().getValues();
     const hdr = vals[0].map(h => String(h || '').trim());
     const cBc = colIdx_(hdr, ['Barcode'], 0);
@@ -1190,6 +1782,7 @@ function collectRecordsAndEvents_(ss, tz) {
 
     for (let i = 1; i < vals.length; i++) {
       const r = vals[i];
+      if (!rowBelongsToUser_(r[uCol], userId)) continue;
       const name = String(r[cName] || '').trim();
       if (!name) continue;
       const targetIso = parseSheetDateToIso_(r[cRetDate], tz);
@@ -1301,251 +1894,10 @@ function normalizeStatusCode_(val) {
   return '';
 }
 
-function parseFilterMode_(rawVal) {
-  const s = String(rawVal || '').trim().toLowerCase();
-  if (s.indexOf('đỏ') !== -1 || s.indexOf('do') !== -1 || s.indexOf('date') !== -1) return { mode: 'red', label: 'Chỉ báo date' };
-  if (s.indexOf('xanh') !== -1 || s.indexOf('mail') !== -1) return { mode: 'green', label: 'Chỉ báo mail' };
-  return { mode: 'both', label: 'Cả 2' };
-}
-
-function renderCalendarSheet_(ss, optMonth, optYear) {
-  const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
-  let sheet = findSheetByAliases_(ss, ALIASES_LICH);
-  if (!sheet) sheet = ss.insertSheet(SHEET_LICH);
-
-  const now = new Date();
-  const todayIso = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
-  const todayParts = todayIso.split('-').map(Number);
-
-  let month = optMonth || Number(sheet.getRange('B2').getValue());
-  let year = optYear || Number(sheet.getRange('D2').getValue());
-  if (!Number.isInteger(month) || month < 1 || month > 12) month = todayParts[1];
-  if (!Number.isInteger(year) || year < 2000 || year > 2100) year = todayParts[0];
-
-  const filterInfo = parseFilterMode_(sheet.getRange('F2').getValue());
-  const filterMode = filterInfo.mode;
-
-  const parsed = getCachedRecordsAndEvents_(ss, tz, false);
-  const allEvents = parsed.events;
-  const monthPrefix = year + '-' + pad2_(month) + '-';
-  const eventsByDate = {};
-  let redTotal = 0;
-  let greenTotal = 0;
-
-  allEvents.forEach(ev => {
-    if (ev.dateIso.indexOf(monthPrefix) === 0) {
-      if (ev.type === 'red') redTotal++;
-      else greenTotal++;
-
-      if (filterMode === 'both' || ev.type === filterMode) {
-        if (!eventsByDate[ev.dateIso]) eventsByDate[ev.dateIso] = [];
-        eventsByDate[ev.dateIso].push(ev);
-      }
-    }
-  });
-
-  Object.keys(eventsByDate).forEach(k => {
-    eventsByDate[k].sort((a, b) => (a.type !== b.type ? (a.type === 'red' ? -1 : 1) : a.name.localeCompare(b.name)));
-  });
-
-  sheet.getRange('A1:G1').breakApart().merge();
-  sheet.getRange('A1')
-    .setValue('LỊCH THEO DÕI HSD & XUẤT TRẢ — THÁNG ' + pad2_(month) + '/' + year)
-    .setBackground('#1a73e8')
-    .setFontColor('#ffffff')
-    .setFontWeight('bold')
-    .setFontSize(13)
-    .setHorizontalAlignment('center')
-    .setVerticalAlignment('middle');
-  sheet.setRowHeight(1, 34);
-
-  sheet.getRange('A2:G2').setValues([[
-    'Tháng:',
-    month,
-    'Năm:',
-    year,
-    'Hiển thị:',
-    filterInfo.label,
-    'Báo date: ' + redTotal + '  |  Báo mail: ' + greenTotal
-  ]]);
-
-  sheet.getRange('A2').setBackground('#f1f5f9').setFontColor('#334155').setFontWeight('bold').setHorizontalAlignment('right').setVerticalAlignment('middle');
-  sheet.getRange('B2').setBackground('#ffffff').setFontColor('#1a73e8').setFontWeight('bold').setFontSize(11).setHorizontalAlignment('center').setVerticalAlignment('middle')
-    .setBorder(true, true, true, true, false, false, '#1a73e8', SpreadsheetApp.BorderStyle.SOLID)
-    .setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['1','2','3','4','5','6','7','8','9','10','11','12'], true).build());
-
-  sheet.getRange('C2').setBackground('#f1f5f9').setFontColor('#334155').setFontWeight('bold').setHorizontalAlignment('right').setVerticalAlignment('middle');
-  sheet.getRange('D2').setBackground('#ffffff').setFontColor('#1a73e8').setFontWeight('bold').setFontSize(11).setHorizontalAlignment('center').setVerticalAlignment('middle')
-    .setBorder(true, true, true, true, false, false, '#1a73e8', SpreadsheetApp.BorderStyle.SOLID);
-
-  sheet.getRange('E2').setBackground('#f1f5f9').setFontColor('#334155').setFontWeight('bold').setHorizontalAlignment('right').setVerticalAlignment('middle');
-
-  const f2Bg = filterMode === 'red' ? '#fee2e2' : (filterMode === 'green' ? '#dcfce7' : '#eff6ff');
-  const f2Fc = filterMode === 'red' ? '#991b1b' : (filterMode === 'green' ? '#166534' : '#1a73e8');
-  const f2Bd = filterMode === 'red' ? '#ef4444' : (filterMode === 'green' ? '#16a34a' : '#1a73e8');
-  sheet.getRange('F2').setBackground(f2Bg).setFontColor(f2Fc).setFontWeight('bold').setFontSize(10).setHorizontalAlignment('center').setVerticalAlignment('middle')
-    .setBorder(true, true, true, true, false, false, f2Bd, SpreadsheetApp.BorderStyle.SOLID)
-    .setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(FILTER_OPTIONS, true).build());
-
-  sheet.getRange('G2').setBackground('#f8fafc').setFontColor('#334155').setFontWeight('bold').setFontSize(9).setHorizontalAlignment('center').setVerticalAlignment('middle');
-  sheet.setRowHeight(2, 28);
-
-  sheet.getRange('A3:G3')
-    .setValues([['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật']])
-    .setBackground('#e2e8f0')
-    .setFontColor('#1e293b')
-    .setFontWeight('bold')
-    .setFontSize(10)
-    .setHorizontalAlignment('center')
-    .setVerticalAlignment('middle')
-    .setBorder(true, true, true, true, true, true, '#94a3b8', SpreadsheetApp.BorderStyle.SOLID);
-  sheet.setRowHeight(3, 26);
-
-  const maxRows = sheet.getMaxRows();
-  if (maxRows >= 4) sheet.getRange(4, 1, maxRows - 3, 7).clear();
-
-  const firstDate = new Date(year, month - 1, 1);
-  const firstCol = (firstDate.getDay() + 6) % 7;
-  const daysInMonth = new Date(year, month, 0).getDate();
-  const totalWeeks = Math.ceil((firstCol + daysInMonth) / 7);
-
-  const values = [], backgrounds = [], fontColors = [], fontWeights = [], fontLines = [], fontSizes = [], hAligns = [], vAligns = [];
-  const weekRowMeta = [];
-
-  for (let w = 0; w < totalWeeks; w++) {
-    const weekDays = [];
-    let maxItems = 0;
-
-    for (let c = 0; c < 7; c++) {
-      const dayNum = w * 7 + c - firstCol + 1;
-      if (dayNum >= 1 && dayNum <= daysInMonth) {
-        const iso = year + '-' + pad2_(month) + '-' + pad2_(dayNum);
-        const list = eventsByDate[iso] || [];
-        if (list.length > maxItems) maxItems = list.length;
-        weekDays.push({ dayNum: dayNum, iso: iso, list: list });
-      } else {
-        weekDays.push(null);
-      }
-    }
-
-    const slotRows = Math.max(4, maxItems);
-    const startIdx = values.length;
-
-    const hdrVal = [], hdrBg = [], hdrFc = [], hdrFw = [], hdrFl = [], hdrFs = [], hdrHa = [], hdrVa = [];
-    for (let c = 0; c < 7; c++) {
-      const cell = weekDays[c];
-      if (!cell) {
-        hdrVal.push(''); hdrBg.push('#f1f5f9'); hdrFc.push('#94a3b8'); hdrFw.push('normal');
-      } else {
-        const isToday = cell.iso === todayIso;
-        const unresolved = cell.list.filter(ev => {
-          const st = ev.status || '';
-          if (!st) return true;
-          if (ev.type === 'red' && st === 'bao_date') return true;
-          return false;
-        });
-        const hasUnresolved = unresolved.length > 0;
-        const hasUnresolvedRed = unresolved.some(ev => ev.type === 'red');
-        hdrVal.push(cell.dayNum + '/' + pad2_(month) + (isToday ? ' • Hôm nay' : ''));
-        if (hasUnresolved) {
-          hdrBg.push('#063B8C');
-          hdrFc.push('#ffffff');
-          hdrFw.push('bold');
-        } else {
-          hdrBg.push(isToday ? '#C7F1F9' : '#E6F9FC');
-          hdrFc.push(isToday ? '#063B8C' : (c === 6 ? '#f87171' : '#334155'));
-          hdrFw.push(isToday ? 'bold' : 'normal');
-        }
-      }
-      hdrFl.push('none'); hdrFs.push(9); hdrHa.push('left'); hdrVa.push('middle');
-    }
-    values.push(hdrVal); backgrounds.push(hdrBg); fontColors.push(hdrFc);
-    fontWeights.push(hdrFw); fontLines.push(hdrFl); fontSizes.push(hdrFs); hAligns.push(hdrHa); vAligns.push(hdrVa);
-
-    for (let r = 0; r < slotRows; r++) {
-      const rowVal = [], rowBg = [], rowFc = [], rowFw = [], rowFl = [], rowFs = [], rowHa = [], rowVa = [];
-      for (let c = 0; c < 7; c++) {
-        const cell = weekDays[c];
-        if (!cell) {
-          rowVal.push(''); rowBg.push('#f1f5f9'); rowFc.push('#94a3b8'); rowFw.push('normal'); rowFl.push('none');
-        } else {
-          const item = cell.list[r];
-          if (item) {
-            const labelText = item.type === 'red'
-              ? item.name
-              : (item.name + (item.hsdShort ? ' (HSD: ' + item.hsdShort + ')' : ''));
-
-            if (item.status === 'bao_date') {
-              rowVal.push(labelText + (item.type === 'green' ? ' [Báo mail]' : ' [Báo date]'));
-              rowBg.push(item.type === 'red' ? '#881337' : '#065f46');
-              rowFc.push('#ffffff');
-              rowFw.push('bold');
-              rowFl.push('line-through');
-            } else if (item.status === 'het') {
-              rowVal.push(labelText + ' [Hết]');
-              rowBg.push(item.type === 'red' ? '#fff1f2' : '#f0fdf4');
-              rowFc.push('#dc2626');
-              rowFw.push('bold');
-              rowFl.push('line-through');
-            } else if (item.type === 'red') {
-              rowVal.push(labelText);
-              rowBg.push('#fee2e2');
-              rowFc.push('#991b1b');
-              rowFw.push('bold');
-              rowFl.push('none');
-            } else {
-              rowVal.push(labelText);
-              rowBg.push('#dcfce7');
-              rowFc.push('#166534');
-              rowFw.push('bold');
-              rowFl.push('none');
-            }
-          } else {
-            rowVal.push(''); rowBg.push('#ffffff'); rowFc.push('#334155'); rowFw.push('normal'); rowFl.push('none');
-          }
-        }
-        rowFs.push(9); rowHa.push('left'); rowVa.push('middle');
-      }
-      values.push(rowVal); backgrounds.push(rowBg); fontColors.push(rowFc);
-      fontWeights.push(rowFw); fontLines.push(rowFl); fontSizes.push(rowFs); hAligns.push(rowHa); vAligns.push(rowVa);
-    }
-
-    weekRowMeta.push({
-      headerSheetRow: 4 + startIdx,
-      endSheetRow: 4 + startIdx + slotRows,
-      slotRows: slotRows
-    });
-  }
-
-  if (values.length > 0) {
-    const gridRange = sheet.getRange(4, 1, values.length, 7);
-    gridRange
-      .setValues(values)
-      .setBackgrounds(backgrounds)
-      .setFontColors(fontColors)
-      .setFontWeights(fontWeights)
-      .setFontLines(fontLines)
-      .setFontSizes(fontSizes)
-      .setHorizontalAlignments(hAligns)
-      .setVerticalAlignments(vAligns)
-      .setWrap(true)
-      .setBorder(true, true, true, true, true, true, '#E6F9FC', SpreadsheetApp.BorderStyle.SOLID);
-
-    weekRowMeta.forEach(meta => {
-      sheet.setRowHeight(meta.headerSheetRow, 22);
-      for (let r = meta.headerSheetRow + 1; r <= meta.endSheetRow; r++) sheet.setRowHeight(r, 24);
-      sheet.getRange(meta.headerSheetRow, 1, meta.slotRows + 1, 7)
-        .setBorder(true, true, true, true, true, null, '#98E4F3', SpreadsheetApp.BorderStyle.SOLID);
-    });
-  }
-
-  for (let col = 1; col <= 7; col++) sheet.setColumnWidth(col, 200);
-  sheet.setFrozenRows(3);
-}
-
-function syncAndroidCalendarEvents_(ss, tz) {
-  let cals = CalendarApp.getCalendarsByName(ANDROID_CALENDAR_NAME);
-  let cal = cals && cals.length > 0 ? cals[0] : CalendarApp.createCalendar(ANDROID_CALENDAR_NAME, { timeZone: tz });
+function syncAndroidCalendarEvents_(ss, tz, userId) {
+  const calName = ANDROID_CALENDAR_NAME + ' (' + userId + ')';
+  let cals = CalendarApp.getCalendarsByName(calName);
+  let cal = cals && cals.length > 0 ? cals[0] : CalendarApp.createCalendar(calName, { timeZone: tz });
 
   const today = new Date();
   const startRange = new Date(today.getFullYear(), today.getMonth() - 1, 1);
@@ -1567,7 +1919,7 @@ function syncAndroidCalendarEvents_(ss, tz) {
     }
   });
 
-  const parsed = getCachedRecordsAndEvents_(ss, tz, false);
+  const parsed = getCachedRecordsAndEvents_(ss, tz, userId, false);
   const activeTags = {};
   let syncedCount = 0;
 
@@ -1588,11 +1940,12 @@ function syncAndroidCalendarEvents_(ss, tz) {
         ? ('Ngày dự tính xuất trả: ' + ev.dateDisplay + ' | HSD gốc: ' + ev.hsdDisplay)
         : ('Hạn sử dụng gốc: ' + ev.dateDisplay + ' (Không xuất trả)'),
       ev.status === 'bao_date' ? 'Trạng thái: Đã báo date' : 'Trạng thái: Chưa xử lý',
-      '[HSD_APP_TAG:' + ev.eventId + ']'
+      '[HSD_APP_TAG:' + userId + '_' + ev.eventId + ']'
     ].filter(Boolean).join('\n');
 
-    activeTags[ev.eventId] = true;
-    const prevEv = existingByTag[ev.eventId];
+    const fullTag = userId + '_' + ev.eventId;
+    activeTags[fullTag] = true;
+    const prevEv = existingByTag[fullTag];
 
     if (prevEv) {
       const sameStart = prevEv.getStartTime().getTime() === eventStart.getTime();
@@ -1701,10 +2054,6 @@ function parseSheetDateToIso_(val, tz) {
   return '';
 }
 
-/**
- * Cổng API POST dành cho giao diện tách riêng trên GitHub Pages (gọi qua fetch).
- * Triển khai Web App với quyền: Execute as "Me" & Who has access "Anyone".
- */
 function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
@@ -1712,6 +2061,10 @@ function doPost(e) {
     const args = Array.isArray(body.args) ? body.args : [];
 
     const allowed = {
+      loginUser: loginUser,
+      registerUser: registerUser,
+      logoutUser: logoutUser,
+      changeUserPassword: changeUserPassword,
       getInitialData: getInitialData,
       warmUpMasterTraCuuCache: warmUpMasterTraCuuCache,
       lookupBarcodeInMaster: lookupBarcodeInMaster,
@@ -1720,6 +2073,7 @@ function doPost(e) {
       updateEventStatus: updateEventStatus,
       deleteHsdRecord: deleteHsdRecord,
       addCustomCategory: addCustomCategory,
+      copyDefaultCategoriesForUser: copyDefaultCategoriesForUser,
       updateCustomCategory: updateCustomCategory,
       deleteCustomCategory: deleteCustomCategory
     };
