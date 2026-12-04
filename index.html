@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v19)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v20)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -617,6 +617,19 @@
       } catch (_) {}
     }
 
+    const LAST_CAT_KEY = 'hsd_last_selected_category_v1';
+
+    function getSavedLastCategory_() {
+      try { return localStorage.getItem(LAST_CAT_KEY) || ''; } catch (_) { return ''; }
+    }
+
+    function setSavedLastCategory_(cat) {
+      try {
+        if (cat) localStorage.setItem(LAST_CAT_KEY, cat);
+        else localStorage.removeItem(LAST_CAT_KEY);
+      } catch (_) {}
+    }
+
     function getAuthToken() {
       try { return localStorage.getItem(AUTH_TOKEN_KEY) || ''; } catch (_) { return ''; }
     }
@@ -705,6 +718,7 @@
       activeTab: 'scan',
       scanStep: 'barcode',
       selectedProduct: null,
+      lastSelectedCategory: getSavedLastCategory_(),
       shelfLifeUnit: 'day',
       authEpoch: 0,
       cameraRunning: false,
@@ -939,6 +953,7 @@
       state.calendarEvents = [];
       state.categories = [];
       state.selectedProduct = null;
+      state.lastSelectedCategory = '';
       state.calSelectedIso = null;
       state.activeTab = 'scan';
       state.scanStep = 'barcode';
@@ -1295,7 +1310,12 @@
       el.returnDaysInput.value = product.returnDays !== null ? String(product.returnDays) : '';
       el.addCategoryPanel.classList.add('hidden');
       el.formErrorAlert.classList.add('hidden');
-      rebuildCategoryDropdown(product.category || '');
+      const savedCat = String(state.lastSelectedCategory || '').trim();
+      const matchedSavedCat = savedCat
+        ? (state.categories || []).find(c => String(c).trim().toLowerCase() === savedCat.toLowerCase())
+        : '';
+      const initialCatToSelect = matchedSavedCat || (product.category || '');
+      rebuildCategoryDropdown(initialCatToSelect);
       updateHsdPreview();
       renderNavigation();
       setTimeout(() => el.hsdInput.focus(), 80);
@@ -1481,6 +1501,9 @@
         el.formErrorAlert.classList.remove('hidden');
         return;
       }
+
+      state.lastSelectedCategory = chosenCat;
+      setSavedLastCategory_(chosenCat);
 
       const payload = {
         barcode: productSnap.barcode,
@@ -2140,6 +2163,15 @@
         });
       });
     }
+
+    el.categorySelect?.addEventListener('change', () => {
+      const val = el.categorySelect.value.trim();
+      if (val) {
+        state.lastSelectedCategory = val;
+        setSavedLastCategory_(val);
+        if (el.formProductCategory) el.formProductCategory.textContent = val;
+      }
+    });
 
     function rebuildCategoryDropdown(selectedCat) {
       el.categorySelect.innerHTML =
