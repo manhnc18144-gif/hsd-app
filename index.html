@@ -56,7 +56,7 @@
     </div>
 
     <div class="grid grid-cols-2 bg-slate-100 p-1 rounded-xl mb-5">
-      <button id="tabLoginMode" type="button" class="py-2 text-xs font-bold rounded-lg bg-white text-[#1a73e8] shadow-xs transition">Đăng nhập</button>
+      <button id="tabLoginMode" type="button" class="py-2 text-xs font-bold rounded-lg bg-white text-[#1a73e8] shadow-sm transition">Đăng nhập</button>
       <button id="tabRegisterMode" type="button" class="py-2 text-xs font-semibold rounded-lg text-slate-600 hover:text-slate-900 transition">Đăng ký mới</button>
     </div>
 
@@ -723,6 +723,8 @@
       shelfLifeUnit: 'day',
       authEpoch: 0,
       cameraRunning: false,
+      cameraFacingMode: 'environment',
+      cameraTorchOn: false,
       qrScanner: null,
       suppressCalClickUntil: 0,
       isSubmitting: false
@@ -849,8 +851,11 @@
       return toIsoDate(t.getDate(), t.getMonth() + 1, t.getFullYear());
     }
     function diffDaysFromToday(iso) {
+      if (!iso || typeof iso !== 'string') return 9999;
+      const parts = iso.split('-').map(Number);
+      if (parts.length !== 3 || parts.some(isNaN)) return 9999;
       const [ty, tm, td] = getTodayIso().split('-').map(Number);
-      const [ey, em, ed] = iso.split('-').map(Number);
+      const [ey, em, ed] = parts;
       return Math.round((new Date(ey, em - 1, ed) - new Date(ty, tm - 1, td)) / 86400000);
     }
     function formatDisplayDate(iso) {
@@ -872,10 +877,10 @@
       el.authErrorBox.classList.add('hidden');
       const isReg = mode === 'register';
       el.tabLoginMode.className = !isReg
-        ? 'py-2 text-xs font-bold rounded-lg bg-white text-[#1a73e8] shadow-xs transition'
+        ? 'py-2 text-xs font-bold rounded-lg bg-white text-[#1a73e8] shadow-sm transition'
         : 'py-2 text-xs font-semibold rounded-lg text-slate-600 hover:text-slate-900 transition';
       el.tabRegisterMode.className = isReg
-        ? 'py-2 text-xs font-bold rounded-lg bg-white text-[#1a73e8] shadow-xs transition'
+        ? 'py-2 text-xs font-bold rounded-lg bg-white text-[#1a73e8] shadow-sm transition'
         : 'py-2 text-xs font-semibold rounded-lg text-slate-600 hover:text-slate-900 transition';
       const uLbl = document.getElementById('authUsernameLabel');
       if (uLbl) {
@@ -1021,6 +1026,19 @@
           byBc[k].latestHsd = rec.hsdDisplay;
           byBc[k].returnDays = rec.returnDays;
           if (rec.category) byBc[k].category = rec.category;
+        } else {
+          const fallbackProd = {
+            barcode: rec.barcode,
+            name: rec.name || '',
+            category: rec.category || '',
+            vatTu: '',
+            uom: '',
+            latestHsd: rec.hsdDisplay || '',
+            returnDays: rec.returnDays !== undefined ? rec.returnDays : null,
+            fromMaster: false
+          };
+          state.products.push(fallbackProd);
+          byBc[rec.barcode] = fallbackProd;
         }
       }
 
@@ -1044,6 +1062,18 @@
     }
 
     // ==================== CAMERA & PHOTO BARCODE ====================
+    function updateTorchButtonUI() {
+      const lbl = document.getElementById('camTorchLabel');
+      const btn = document.getElementById('btnCamTorch');
+      if (lbl) lbl.textContent = state.cameraTorchOn ? 'Tắt Flash' : 'Đèn Flash';
+      if (btn) {
+        btn.classList.toggle('bg-amber-500', state.cameraTorchOn);
+        btn.classList.toggle('text-slate-950', state.cameraTorchOn);
+        btn.classList.toggle('bg-slate-800', !state.cameraTorchOn);
+        btn.classList.toggle('text-amber-300', !state.cameraTorchOn);
+      }
+    }
+
     async function startCamera() {
       if (state.cameraRunning || typeof Html5Qrcode === 'undefined') return;
       const barEl = document.getElementById('html5CamBar');
@@ -1052,12 +1082,14 @@
       if (barEl) barEl.classList.remove('hidden');
       el.camDot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
       el.camStatusLabel.textContent = 'Đang mở camera...';
+      state.cameraTorchOn = false;
+      updateTorchButtonUI();
 
       try {
         const scanner = new Html5Qrcode('qrReader');
         state.qrScanner = scanner;
         await scanner.start(
-          { facingMode: 'environment' },
+          { facingMode: state.cameraFacingMode || 'environment' },
           { fps: 12, qrbox: { width: 260, height: 110 } },
           (decodedText) => {
             const clean = String(decodedText || '').replace(/[\u00A0\s]+/g, '').trim();
@@ -1071,10 +1103,11 @@
         );
         state.cameraRunning = true;
         el.camDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
-        el.camStatusLabel.textContent = 'Đang quét Live...';
+        el.camStatusLabel.textContent = state.cameraFacingMode === 'user' ? 'Đang quét (Cam trước)...' : 'Đang quét Live...';
         el.btnToggleCamera.textContent = 'Tắt Live';
       } catch (_) {
         state.cameraRunning = false;
+        state.qrScanner = null;
         el.qrReader.classList.add('hidden');
         if (barEl) barEl.classList.add('hidden');
         el.qrPlaceholder.classList.remove('hidden');
@@ -1088,7 +1121,9 @@
       const barEl = document.getElementById('html5CamBar');
       const scanner = state.qrScanner;
       state.cameraRunning = false;
+      state.cameraTorchOn = false;
       state.qrScanner = null;
+      updateTorchButtonUI();
       if (scanner) {
         try { await scanner.stop(); } catch (_) {}
         try { await scanner.clear(); } catch (_) {}
@@ -1102,39 +1137,100 @@
       el.btnToggleCamera.textContent = 'Quét Live';
     }
 
+    async function toggleCameraTorch() {
+      if (!state.cameraRunning || !state.qrScanner) return;
+      const nextTorch = !state.cameraTorchOn;
+      try {
+        await state.qrScanner.applyVideoConstraints({
+          advanced: [{ torch: nextTorch }]
+        });
+        state.cameraTorchOn = nextTorch;
+        updateTorchButtonUI();
+      } catch (_) {
+        showToast('Thiết bị hoặc trình duyệt không hỗ trợ bật đèn Flash.', true);
+      }
+    }
+
+    async function switchCameraFacing() {
+      state.cameraFacingMode = state.cameraFacingMode === 'environment' ? 'user' : 'environment';
+      if (state.cameraRunning) {
+        await stopCamera();
+        await startCamera();
+      }
+    }
+
     async function scanBarcodeFromPhotoFile(file) {
       if (!file) return;
-      stopCamera();
+      await stopCamera();
+      const previewWrap = document.getElementById('photoPreviewWrap');
+      const previewImg = document.getElementById('photoPreviewImg');
+      const statusBox = document.getElementById('photoScanStatusBox');
+      let objectUrl = '';
+
       el.camStatusLabel.textContent = 'Đang đọc mã vạch từ ảnh...';
+      if (statusBox) {
+        statusBox.textContent = 'Đang phân tích mã vạch từ ảnh...';
+        statusBox.classList.remove('hidden');
+      }
+      if (previewWrap && previewImg) {
+        objectUrl = URL.createObjectURL(file);
+        previewImg.src = objectUrl;
+        previewWrap.classList.remove('hidden');
+      }
+
+      const handleDecoded = (raw) => {
+        const clean = String(raw || '').replace(/[\u00A0\s]+/g, '').trim();
+        if (!clean) return false;
+        if (statusBox) statusBox.classList.add('hidden');
+        if (previewWrap) previewWrap.classList.add('hidden');
+        el.barcodeInput.value = clean;
+        el.btnClearBarcode.classList.remove('hidden');
+        verifyBarcode(clean);
+        return true;
+      };
+
       try {
         if ('BarcodeDetector' in window) {
-          const bmp = await createImageBitmap(file);
-          const detector = new window.BarcodeDetector();
-          const codes = await detector.detect(bmp);
-          if (codes && codes.length > 0 && codes[0].rawValue) {
-            const clean = codes[0].rawValue.trim();
-            el.barcodeInput.value = clean;
-            el.btnClearBarcode.classList.remove('hidden');
-            verifyBarcode(clean);
-            return;
+          let bmp = null;
+          try {
+            bmp = await createImageBitmap(file);
+            const detector = new window.BarcodeDetector();
+            const codes = await detector.detect(bmp);
+            if (codes && codes.length > 0 && handleDecoded(codes[0].rawValue)) {
+              return;
+            }
+          } finally {
+            if (bmp && typeof bmp.close === 'function') bmp.close();
           }
         }
         if (typeof Html5Qrcode !== 'undefined') {
-          const scanner = new Html5Qrcode('qrHiddenDecoder');
-          const res = await scanner.scanFile(file, false);
-          try { scanner.clear(); } catch (_) {}
-          if (res) {
-            const clean = String(res).trim();
-            el.barcodeInput.value = clean;
-            el.btnClearBarcode.classList.remove('hidden');
-            verifyBarcode(clean);
-            return;
-          }
+          try {
+            const scanner = new Html5Qrcode('qrHiddenDecoder');
+            const res = await scanner.scanFile(file, false);
+            try { scanner.clear(); } catch (_) {}
+            if (handleDecoded(res)) return;
+          } catch (_) {}
+        }
+        if (window.ZXing && window.ZXing.BrowserMultiFormatReader && objectUrl) {
+          try {
+            const reader = new window.ZXing.BrowserMultiFormatReader();
+            const res = await reader.decodeFromImageUrl(objectUrl);
+            if (res && handleDecoded(res.getText ? res.getText() : res.text)) return;
+          } catch (_) {}
+        }
+        if (statusBox) {
+          statusBox.textContent = 'Không nhận diện được mã vạch — hãy chụp gần, đủ sáng hoặc nhập tay.';
         }
         showToast('Không đọc được mã từ ảnh — hãy chụp rõ hơn hoặc nhập tay.', true);
       } catch (_) {
+        if (statusBox) {
+          statusBox.textContent = 'Lỗi đọc ảnh — hãy thử lại hoặc nhập tay.';
+        }
         showToast('Không đọc được mã từ ảnh — hãy chụp rõ hơn hoặc nhập tay.', true);
       } finally {
+        if (objectUrl) {
+          setTimeout(() => { try { URL.revokeObjectURL(objectUrl); } catch (_) {} }, 1500);
+        }
         el.camStatusLabel.textContent = 'Camera Barcode';
         el.barcodePhotoInput.value = '';
       }
@@ -1278,8 +1374,13 @@
         openFormForProduct(found);
         return;
       }
+      const checkLbl = document.getElementById('btnCheckLabel');
+      el.btnCheckBarcode.disabled = true;
+      if (checkLbl) checkLbl.textContent = 'Đang tra cứu...';
       google.script.run
         .withSuccessHandler((res) => {
+          el.btnCheckBarcode.disabled = false;
+          if (checkLbl) checkLbl.textContent = 'Kiểm tra sản phẩm';
           if (res && res.found && res.product) {
             const existsIdx = state.products.findIndex(p => p.barcode === res.product.barcode);
             if (existsIdx >= 0) state.products[existsIdx] = res.product;
@@ -1290,7 +1391,11 @@
             el.barcodeErrorBox.classList.remove('hidden');
           }
         })
-        .withFailureHandler((err) => showToast(err.message, true))
+        .withFailureHandler((err) => {
+          el.btnCheckBarcode.disabled = false;
+          if (checkLbl) checkLbl.textContent = 'Kiểm tra sản phẩm';
+          showToast((err && err.message) || 'Lỗi tra cứu barcode', true);
+        })
         .lookupBarcodeInMaster(getAuthToken(), code);
     }
 
@@ -1313,6 +1418,12 @@
       el.nsxInput.value = '';
       el.shelfLifeInput.value = '';
       el.nsxCalcPreview.classList.add('hidden');
+      const nsxBody = document.getElementById('nsxHelperBody');
+      const nsxLbl = document.getElementById('nsxToggleLabel');
+      const nsxChev = document.getElementById('nsxToggleChevron');
+      if (nsxBody) nsxBody.classList.add('hidden');
+      if (nsxLbl) nsxLbl.textContent = 'Mở';
+      if (nsxChev) nsxChev.classList.remove('rotate-180');
       el.hsdInput.value = prefillData && prefillData.hsdDisplay ? prefillData.hsdDisplay : '';
       el.returnDaysInput.value = prefillData && prefillData.returnDays !== undefined
         ? String(prefillData.returnDays)
@@ -1609,33 +1720,76 @@
         })
         .updateEventStatus(getAuthToken(), recordId, eventType, nextStatus, {
           barcode: r.barcode || '',
+          name: r.name || '',
           hsdDisplay: r.hsdDisplay || ''
         });
     }
 
-    function deleteRecord(recordId) {
+    function shiftRowIdsAfterDelete_(deletedRecordId) {
+      const parts = String(deletedRecordId || '').split('_');
+      if (parts.length !== 2) return;
+      const prefix = parts[0];
+      const deletedRow = parseInt(parts[1], 10);
+      if (!Number.isInteger(deletedRow)) return;
+
+      const remapId = (id) => {
+        const p = String(id || '').split('_');
+        if (p.length === 2 && p[0] === prefix) {
+          const r = parseInt(p[1], 10);
+          if (Number.isInteger(r) && r > deletedRow) return `${prefix}_${r - 1}`;
+        }
+        return id;
+      };
+
+      state.history.forEach(item => {
+        item.id = remapId(item.id);
+      });
+      state.calendarEvents.forEach(ev => {
+        const newRecId = remapId(ev.recordId);
+        if (newRecId !== ev.recordId) {
+          ev.recordId = newRecId;
+          ev.eventId = `${newRecId}__${ev.type}`;
+        }
+      });
+    }
+
+    function deleteRecord(recordId, triggerBtn) {
       const rec = state.history.find(x => x.id === recordId);
+      const label = rec ? `"${rec.name}" (HSD: ${rec.hsdDisplay})` : 'bản ghi này';
+      if (!window.confirm(`Bạn có chắc chắn muốn xóa ${label}?`)) return;
+      if (triggerBtn) triggerBtn.disabled = true;
+
       google.script.run
         .withSuccessHandler((res) => {
-          if (res && res.ok === false) {
+          if (triggerBtn) triggerBtn.disabled = false;
+          if (!res || res.ok === false) {
             showToast('Không thể xóa bản ghi trên Sheets.', true);
             return;
           }
           state.history = state.history.filter(x => x.id !== recordId);
           state.calendarEvents = state.calendarEvents.filter(x => x.recordId !== recordId);
+          shiftRowIdsAfterDelete_(recordId);
           document.getElementById('calDayModal').classList.add('hidden');
           renderNavigation();
           showToast('Đã xóa bản ghi');
         })
         .withFailureHandler((err) => {
+          if (triggerBtn) triggerBtn.disabled = false;
           showToast('Lỗi xóa bản ghi: ' + (err.message || err), true);
         })
         .deleteHsdRecord(getAuthToken(), recordId, rec ? { barcode: rec.barcode, hsdDisplay: rec.hsdDisplay } : {});
     }
 
     // ==================== RENDER VIEWS ====================
+    function isUpcomingAlertEvent_(ev) {
+      if (!ev || !ev.dateIso) return false;
+      if (ev.status === 'het') return false;
+      if (ev.type === 'green' && ev.status === 'bao_date') return false;
+      return diffDaysFromToday(ev.dateIso) <= 10;
+    }
+
     function updateNotificationIndicators() {
-      const upcoming = state.calendarEvents.filter(ev => ev.status !== 'het' && diffDaysFromToday(ev.dateIso) <= 10);
+      const upcoming = state.calendarEvents.filter(isUpcomingAlertEvent_);
       if (upcoming.length > 0) {
         el.notifyBadge.textContent = String(upcoming.length);
         el.notifyBadge.classList.remove('hidden');
@@ -1997,9 +2151,10 @@
 
     function renderHistory() {
       const q = (el.historySearch.value || '').trim().toLowerCase();
-      const greenCount = state.history.filter(r => r.isReturnable).length;
-      const redCount = state.history.length - greenCount;
-      el.histCountAll.textContent = `(${state.history.length})`;
+      const catMatchedHistory = state.history.filter(r => matchesSelectedCategories_(r.category));
+      const greenCount = catMatchedHistory.filter(r => r.isReturnable).length;
+      const redCount = catMatchedHistory.length - greenCount;
+      el.histCountAll.textContent = `(${catMatchedHistory.length})`;
       el.histCountGreen.textContent = `(${greenCount})`;
       el.histCountRed.textContent = `(${redCount})`;
 
@@ -2047,7 +2202,7 @@
       `).join('');
 
       el.historyList.querySelectorAll('.btn-del-item').forEach(btn => {
-        btn.addEventListener('click', () => deleteRecord(btn.dataset.delRec));
+        btn.addEventListener('click', () => deleteRecord(btn.dataset.delRec, btn));
       });
       if (window.lucide) lucide.createIcons();
     }
@@ -2071,12 +2226,19 @@
           seedBtn.addEventListener('click', () => {
             seedBtn.disabled = true;
             seedBtn.textContent = 'Đang tạo...';
-            google.script.run.withSuccessHandler((res) => {
-              if (res && res.categories) state.categories = res.categories;
-              rebuildCategoryDropdown('');
-              renderCatalog();
-              showToast('Đã tạo 5 danh mục riêng cho bạn!');
-            }).copyDefaultCategoriesForUser(getAuthToken());
+            google.script.run
+              .withSuccessHandler((res) => {
+                if (res && res.categories) state.categories = res.categories;
+                rebuildCategoryDropdown('');
+                renderCatalog();
+                showToast('Đã tạo 5 danh mục riêng cho bạn!');
+              })
+              .withFailureHandler((err) => {
+                seedBtn.disabled = false;
+                seedBtn.textContent = '+ Tạo nhanh 5 danh mục mẫu cho riêng tôi';
+                showToast('Lỗi tạo danh mục mẫu: ' + ((err && err.message) || err), true);
+              })
+              .copyDefaultCategoriesForUser(getAuthToken());
           });
         }
         return;
@@ -2155,9 +2317,25 @@
     document.getElementById('btnExcelSortDesc')?.addEventListener('click', () => { excelFilterState.sortMode = 'desc'; renderExcelFilterList(); });
     document.getElementById('excelFilterSearch')?.addEventListener('input', renderExcelFilterList);
 
+    document.getElementById('btnHeaderLeft')?.addEventListener('click', () => {
+      if (state.activeTab === 'scan' && state.scanStep === 'form') {
+        if (!state.isSubmitting) {
+          state.scanStep = 'barcode';
+          renderNavigation();
+        }
+      } else if (state.activeTab !== 'scan') {
+        state.activeTab = 'scan';
+        state.scanStep = 'barcode';
+        renderNavigation();
+      } else {
+        loadFromSheets(true);
+      }
+    });
     el.btnToggleCamera.addEventListener('click', () => state.cameraRunning ? stopCamera() : startCamera());
     el.btnStartBarcodeScan.addEventListener('click', () => startCamera());
     document.getElementById('btnStopLiveCam').addEventListener('click', stopCamera);
+    document.getElementById('btnCamTorch')?.addEventListener('click', toggleCameraTorch);
+    document.getElementById('btnCamSwitch')?.addEventListener('click', switchCameraFacing);
     el.btnCapturePhotoBarcode.addEventListener('click', () => el.barcodePhotoInput.click());
     el.btnHeroCapturePhoto.addEventListener('click', () => el.barcodePhotoInput.click());
     el.barcodePhotoInput.addEventListener('change', (e) => {
@@ -2189,9 +2367,13 @@
       const open = body.classList.contains('hidden');
       body.classList.toggle('hidden', !open);
       document.getElementById('nsxToggleLabel').textContent = open ? 'Thu gọn' : 'Mở';
+      document.getElementById('nsxToggleChevron')?.classList.toggle('rotate-180', open);
     });
     el.nsxInput.addEventListener('input', () => { el.nsxInput.value = formatHsdMask(el.nsxInput.value); autoCalcHsdFromNsx(); });
-    el.shelfLifeInput.addEventListener('input', autoCalcHsdFromNsx);
+    el.shelfLifeInput.addEventListener('input', () => {
+      el.shelfLifeInput.value = el.shelfLifeInput.value.replace(/\D/g, '');
+      autoCalcHsdFromNsx();
+    });
     el.btnUnitDay.addEventListener('click', () => {
       state.shelfLifeUnit = 'day';
       el.btnUnitDay.className = 'px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#1a73e8] text-white leading-none';
@@ -2206,7 +2388,10 @@
     });
 
     el.hsdInput.addEventListener('input', () => { el.hsdInput.value = formatHsdMask(el.hsdInput.value); updateHsdPreview(); });
-    el.returnDaysInput.addEventListener('input', updateHsdPreview);
+    el.returnDaysInput.addEventListener('input', () => {
+      el.returnDaysInput.value = el.returnDaysInput.value.replace(/\D/g, '');
+      updateHsdPreview();
+    });
     document.querySelectorAll('.ret-preset-btn').forEach(btn => {
       btn.addEventListener('click', () => { el.returnDaysInput.value = btn.dataset.retDays; updateHsdPreview(); });
     });
@@ -2231,6 +2416,10 @@
       const prevCats = state.categories.slice();
       const reqEpoch = state.authEpoch;
       state.categories = state.categories.concat([name]);
+      if (selectAfterAdd) {
+        state.lastSelectedCategory = name;
+        setSavedLastCategory_(name);
+      }
       rebuildCategoryDropdown(selectAfterAdd ? name : '');
       if (state.activeTab === 'catalog') {
         el.headerSubtitle.textContent = `${state.categories.length} danh mục • ${state.user ? state.user.userId : ''}`;
@@ -2425,7 +2614,7 @@
     });
 
     document.getElementById('btnNotifyOpen').addEventListener('click', () => {
-      const list = state.calendarEvents.filter(ev => ev.status !== 'het' && diffDaysFromToday(ev.dateIso) <= 10);
+      const list = state.calendarEvents.filter(isUpcomingAlertEvent_);
       const listEl = document.getElementById('notifyList');
       listEl.innerHTML = list.length === 0
         ? '<div class="text-xs text-slate-500 text-center p-6">Không có sản phẩm sắp đến hạn trong 10 ngày tới.</div>'
@@ -2450,15 +2639,20 @@
     document.getElementById('btnChangePassSubmit').addEventListener('click', () => {
       const oldP = document.getElementById('oldPassInput').value;
       const newP = document.getElementById('newPassInput').value;
-      google.script.run.withSuccessHandler((res) => {
-        if (res && res.ok) {
-          document.getElementById('oldPassInput').value = '';
-          document.getElementById('newPassInput').value = '';
-          showToast(res.message);
-        } else {
-          showToast((res && res.message) || 'Lỗi đổi mật khẩu', true);
-        }
-      }).changeUserPassword(getAuthToken(), oldP, newP);
+      google.script.run
+        .withSuccessHandler((res) => {
+          if (res && res.ok) {
+            document.getElementById('oldPassInput').value = '';
+            document.getElementById('newPassInput').value = '';
+            showToast(res.message);
+          } else {
+            showToast((res && res.message) || 'Lỗi đổi mật khẩu', true);
+          }
+        })
+        .withFailureHandler((err) => {
+          showToast((err && err.message) || 'Lỗi kết nối khi đổi mật khẩu', true);
+        })
+        .changeUserPassword(getAuthToken(), oldP, newP);
     });
     document.getElementById('btnLogout').addEventListener('click', () => {
       const token = getAuthToken();
