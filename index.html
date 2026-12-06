@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v20)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v21)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -260,7 +260,6 @@
           </div>
 
           <form id="hsdForm" class="p-3.5 space-y-3 overflow-y-auto flex-1" novalidate>
-            <!-- Tính tự động HSD từ NSX -->
             <div class="border border-blue-200/90 bg-blue-50/50 rounded-xl overflow-hidden">
               <button id="btnToggleNsxHelper" type="button" class="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-blue-100/60 transition">
                 <span class="text-[11px] font-semibold text-[#1a73e8] flex items-center gap-1.5">
@@ -355,12 +354,12 @@
                 <div class="flex items-center gap-2">
                   <input id="newCategoryInput" type="text" autocomplete="off" placeholder="Nhập tên danh mục mới..." class="flex-1 min-w-0 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl" />
                   <button id="btnConfirmAddCategory" type="button" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold">Lưu</button>
-                  <button id="btnCancelAddCategory" type="button" class="px-2 py-1.5 rounded-xl bg-white text-slate-600 border border-slate-300 text-xs">Hủy</button>
+                  <button id="btnCancelAddCategory" type="button" class="px-2.5 py-1.5 rounded-xl bg-white text-slate-600 border border-slate-300 text-xs">Hủy</button>
                 </div>
               </div>
             </div>
 
-            <div id="formErrorAlert" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs px-3 py-2 rounded-xl">
+            <div id="formErrorAlert" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs px-3 py-2 rounded-xl font-medium">
               <span id="formErrorText"></span>
             </div>
 
@@ -469,7 +468,7 @@
       </button>
     </nav>
 
-    <!-- Modal Chi tiết ngày trên Lịch (có tích Báo date / Hết / Báo mail) -->
+    <!-- Modal Chi tiết ngày trên Lịch -->
     <div id="calDayModal" class="hidden fixed inset-0 bg-slate-900/65 z-40 flex items-end sm:items-center justify-center p-3">
       <div class="bg-white w-full max-w-[425px] rounded-3xl shadow-2xl overflow-hidden max-h-[85vh] flex flex-col">
         <div class="bg-blue-50 border-b border-blue-100 px-4 py-3 flex items-center justify-between">
@@ -548,7 +547,7 @@
       </div>
     </div>
 
-    <!-- Modal Báo Phần Trăm Loading Sau Khi Đăng Nhập (Khóa thao tác cho tới 100%) -->
+    <!-- Modal Báo Phần Trăm Loading Sau Khi Đăng Nhập -->
     <div id="dataLoadingModal" class="hidden fixed inset-0 bg-slate-900/75 backdrop-blur-[2px] z-[60] flex items-center justify-center p-5 select-none">
       <div class="bg-white w-full max-w-[350px] rounded-3xl p-6 shadow-2xl border border-slate-200 text-center space-y-4">
         <div class="w-12 h-12 rounded-2xl as-primary text-white flex items-center justify-center mx-auto shadow-md">
@@ -573,7 +572,9 @@
 
     <!-- Toast -->
     <div id="toast" class="pointer-events-none opacity-0 translate-y-2 transition-all duration-200 fixed bottom-16 left-1/2 -translate-x-1/2 w-[90%] max-w-[400px] bg-slate-900/95 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 z-50">
-      <i id="toastIcon" data-lucide="check-circle" class="w-4 h-4 text-emerald-400 shrink-0"></i>
+      <span id="toastIconWrap" class="shrink-0 flex items-center justify-center">
+        <i id="toastIcon" data-lucide="check-circle" class="w-4 h-4 text-emerald-400"></i>
+      </span>
       <span id="toastText"></span>
     </div>
   </div>
@@ -722,7 +723,8 @@
       shelfLifeUnit: 'day',
       authEpoch: 0,
       cameraRunning: false,
-      qrScanner: null
+      qrScanner: null,
+      suppressCalClickUntil: 0
     };
 
     const el = {
@@ -808,32 +810,25 @@
 
       toast: document.getElementById('toast'),
       toastText: document.getElementById('toastText'),
-      toastIcon: document.getElementById('toastIcon')
+      toastIconWrap: document.getElementById('toastIconWrap')
     };
 
-    function showToast(msg, isError = false) {
+    let toastTimer = null;
+    function showToast(msg, isError = false, durationMs = 2800) {
       el.toastText.textContent = msg;
-      el.toastIcon.setAttribute('data-lucide', isError ? 'alert-circle' : 'check-circle');
-      el.toastIcon.className = isError ? 'w-4 h-4 text-rose-400 shrink-0' : 'w-4 h-4 text-emerald-400 shrink-0';
-      document.getElementById('btnOpenCalExcelFilter')?.addEventListener('click', openExcelCategoryModal);
-    document.getElementById('btnOpenHistExcelFilter')?.addEventListener('click', openExcelCategoryModal);
-    document.getElementById('btnResetCalExcelFilter')?.addEventListener('click', clearExcelCategoryFilter);
-    document.getElementById('btnResetHistExcelFilter')?.addEventListener('click', clearExcelCategoryFilter);
-    document.getElementById('btnCloseExcelFilterModal')?.addEventListener('click', () => document.getElementById('excelFilterModal')?.classList.add('hidden'));
-    document.getElementById('btnExcelCancel')?.addEventListener('click', () => document.getElementById('excelFilterModal')?.classList.add('hidden'));
-    document.getElementById('btnExcelApply')?.addEventListener('click', applyExcelCategoryFilter);
-    document.getElementById('btnExcelClearAll')?.addEventListener('click', clearExcelCategoryFilter);
-    document.getElementById('btnExcelSortAsc')?.addEventListener('click', () => { excelFilterState.sortMode = 'asc'; renderExcelFilterList(); });
-    document.getElementById('btnExcelSortDesc')?.addEventListener('click', () => { excelFilterState.sortMode = 'desc'; renderExcelFilterList(); });
-    document.getElementById('excelFilterSearch')?.addEventListener('input', renderExcelFilterList);
-
-    if (window.lucide) lucide.createIcons();
+      el.toast.classList.toggle('bg-rose-900/95', isError);
+      el.toast.classList.toggle('bg-slate-900/95', !isError);
+      if (el.toastIconWrap) {
+        el.toastIconWrap.innerHTML = `<i data-lucide="${isError ? 'alert-circle' : 'check-circle'}" class="w-4 h-4 ${isError ? 'text-rose-300' : 'text-emerald-400'}"></i>`;
+        if (window.lucide) lucide.createIcons({ nodes: [el.toastIconWrap] });
+      }
       el.toast.classList.remove('opacity-0', 'translate-y-2');
       el.toast.classList.add('opacity-100', 'translate-y-0');
-      setTimeout(() => {
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
         el.toast.classList.add('opacity-0', 'translate-y-2');
         el.toast.classList.remove('opacity-100', 'translate-y-0');
-      }, 2800);
+      }, durationMs);
     }
 
     function escapeHtml(str) {
@@ -961,7 +956,6 @@
       state.histFilter = 'all';
       state.selectedCategoryKeys = [];
 
-      // Xóa sạch toàn bộ DOM & danh mục của phiên làm việc cũ
       if (el.barcodeInput) el.barcodeInput.value = '';
       if (el.btnClearBarcode) el.btnClearBarcode.classList.add('hidden');
       if (el.barcodeErrorBox) el.barcodeErrorBox.classList.add('hidden');
@@ -1010,7 +1004,6 @@
       state.calendarEvents = res.calendarEvents || [];
       state.categories = Array.isArray(res.categories) ? res.categories : [];
 
-      // Gắn lại thông tin HSD/danh mục riêng của user hiện tại lên danh sách sản phẩm
       const byBc = {};
       state.products.forEach(p => {
         if (p.barcode) byBc[p.barcode] = p;
@@ -1179,7 +1172,6 @@
         if (!dataLoaderCtrl.active) return;
         const cur = dataLoaderCtrl.percent;
         if (cur >= 92) return;
-        // Tăng nhanh ở giai đoạn đầu, chậm dần khi tiến sát 92% trong lúc chờ Google Sheets
         const step = cur < 35 ? 6 : (cur < 65 ? 3 : (cur < 82 ? 1.5 : 0.6));
         const next = Math.min(92, cur + step);
         let label = 'Đang kết nối Google Sheets...';
@@ -1285,7 +1277,9 @@
       google.script.run
         .withSuccessHandler((res) => {
           if (res && res.found && res.product) {
-            state.products.push(res.product);
+            const existsIdx = state.products.findIndex(p => p.barcode === res.product.barcode);
+            if (existsIdx >= 0) state.products[existsIdx] = res.product;
+            else state.products.push(res.product);
             openFormForProduct(res.product);
           } else {
             el.errorCodeDisplay.textContent = code;
@@ -1296,7 +1290,7 @@
         .lookupBarcodeInMaster(getAuthToken(), code);
     }
 
-    function openFormForProduct(product) {
+    function openFormForProduct(product, prefillData = null, errorMsg = '') {
       stopCamera();
       state.selectedProduct = product;
       state.activeTab = 'scan';
@@ -1306,11 +1300,18 @@
       el.nsxInput.value = '';
       el.shelfLifeInput.value = '';
       el.nsxCalcPreview.classList.add('hidden');
-      el.hsdInput.value = '';
-      el.returnDaysInput.value = product.returnDays !== null ? String(product.returnDays) : '';
+      el.hsdInput.value = prefillData && prefillData.hsdDisplay ? prefillData.hsdDisplay : '';
+      el.returnDaysInput.value = prefillData && prefillData.returnDays !== undefined
+        ? String(prefillData.returnDays)
+        : (product.returnDays !== null ? String(product.returnDays) : '');
       el.addCategoryPanel.classList.add('hidden');
-      el.formErrorAlert.classList.add('hidden');
-      const savedCat = String(state.lastSelectedCategory || '').trim();
+      if (errorMsg) {
+        el.formErrorText.textContent = errorMsg;
+        el.formErrorAlert.classList.remove('hidden');
+      } else {
+        el.formErrorAlert.classList.add('hidden');
+      }
+      const savedCat = String((prefillData && prefillData.category) || state.lastSelectedCategory || '').trim();
       const matchedSavedCat = savedCat
         ? (state.categories || []).find(c => String(c).trim().toLowerCase() === savedCat.toLowerCase())
         : '';
@@ -1439,7 +1440,6 @@
         }
       }
 
-      // Kiểm tra chéo trên danh sách sự kiện lịch theo (Barcode + HSD)
       for (let j = 0; j < state.calendarEvents.length; j++) {
         const ev = state.calendarEvents[j];
         const evBc = normalizeComparableCode_(ev.barcode);
@@ -1505,8 +1505,9 @@
       state.lastSelectedCategory = chosenCat;
       setSavedLastCategory_(chosenCat);
 
+      const cleanBarcode = String(productSnap.barcode || '').replace(/[\u00A0\s]+/g, '').trim();
       const payload = {
-        barcode: productSnap.barcode,
+        barcode: cleanBarcode,
         name: productSnap.name,
         category: chosenCat,
         hsdIso: hsdIso,
@@ -1584,7 +1585,7 @@
       el.barcodeInput.value = '';
       el.btnClearBarcode.classList.add('hidden');
       renderNavigation();
-      showToast(`Đã lưu "${payload.name}" — quét tiếp được ngay!`);
+      showToast(`Đang ghi "${payload.name}" lên Google Sheets...`, false, 1800);
 
       pendingSavesCount++;
       google.script.run
@@ -1594,8 +1595,13 @@
           if (!res || !res.ok) {
             state.history = state.history.filter(x => x.id !== tempId);
             state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== tempId);
-            renderNavigation();
-            showToast((res && res.message) || 'Không thể lưu bản ghi lên Sheets.', true);
+            const rejectMsg = (res && res.message) || 'Không thể lưu bản ghi lên Sheets (trùng dữ liệu).';
+            showToast(rejectMsg, true, 4800);
+            openFormForProduct(
+              productSnap,
+              { hsdDisplay: hsdDisplay, returnDays: rawReturn, category: chosenCat },
+              rejectMsg
+            );
             return;
           }
           const idx = state.history.findIndex(x => x.id === tempId);
@@ -1606,6 +1612,7 @@
           state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== tempId);
           (res.calendarEvents || []).forEach(ev => state.calendarEvents.push(ev));
           if (state.activeTab !== 'scan') renderNavigation();
+          showToast(`Đã lưu "${payload.name}" vào Google Sheets!`);
 
           savesSinceCalSync++;
           if (savesSinceCalSync >= 3) {
@@ -1618,8 +1625,13 @@
           if (reqEpoch !== state.authEpoch) return;
           state.history = state.history.filter(x => x.id !== tempId);
           state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== tempId);
-          renderNavigation();
-          showToast('Lỗi đồng bộ "' + payload.name + '": ' + (err.message || err), true);
+          const errMsg = 'Lỗi đồng bộ "' + payload.name + '": ' + (err.message || err);
+          showToast(errMsg, true, 4800);
+          openFormForProduct(
+            productSnap,
+            { hsdDisplay: hsdDisplay, returnDays: rawReturn, category: chosenCat },
+            errMsg
+          );
         })
         .saveHsdRecord(getAuthToken(), payload);
     });
@@ -1663,12 +1675,19 @@
     function deleteRecord(recordId) {
       const rec = state.history.find(x => x.id === recordId);
       google.script.run
-        .withSuccessHandler(() => {
+        .withSuccessHandler((res) => {
+          if (res && res.ok === false) {
+            showToast('Không thể xóa bản ghi trên Sheets.', true);
+            return;
+          }
           state.history = state.history.filter(x => x.id !== recordId);
           state.calendarEvents = state.calendarEvents.filter(x => x.recordId !== recordId);
           document.getElementById('calDayModal').classList.add('hidden');
           renderNavigation();
           showToast('Đã xóa bản ghi');
+        })
+        .withFailureHandler((err) => {
+          showToast('Lỗi xóa bản ghi: ' + (err.message || err), true);
         })
         .deleteHsdRecord(getAuthToken(), recordId, rec ? { barcode: rec.barcode, hsdDisplay: rec.hsdDisplay } : {});
     }
@@ -1940,10 +1959,6 @@
         const list = byDate[iso] || [];
         const isToday = iso === getTodayIso();
 
-        // Quy tắc khung viền ô lịch:
-        // - Chưa chọn trạng thái (!ev.status) -> khung xanh dương đậm #023E8A
-        // - Ô đỏ (Báo date) đang ở trạng thái 'Báo date' -> vẫn khung xanh dương đậm #023E8A, chỉ về mặc định #90E0EF khi tích 'Hết'
-        // - Ô xanh (Báo mail) sau khi tích 'Báo mail' (ev.status === 'bao_date') -> đã xử lý xong, chuyển về khung mặc định #90E0EF
         const hasActiveNotHet = list.some(ev => {
           const st = ev.status || '';
           if (!st) return true;
@@ -1995,7 +2010,6 @@
 
     function openCalDayModal(iso, items) {
       document.getElementById('calDayModalTitle').textContent = `Ngày ${formatDisplayDate(iso)}`;
-      document.getElementById('calDayModalSubtitle').textContent = `${items.length} sản phẩm`;
       const listEl = document.getElementById('calDayModalList');
       const seenModalKeys = {};
       const dedupedItems = (items || []).filter(ev => {
@@ -2188,6 +2202,18 @@
     }
 
     // ==================== EVENTS ====================
+    document.getElementById('btnOpenCalExcelFilter')?.addEventListener('click', openExcelCategoryModal);
+    document.getElementById('btnOpenHistExcelFilter')?.addEventListener('click', openExcelCategoryModal);
+    document.getElementById('btnResetCalExcelFilter')?.addEventListener('click', clearExcelCategoryFilter);
+    document.getElementById('btnResetHistExcelFilter')?.addEventListener('click', clearExcelCategoryFilter);
+    document.getElementById('btnCloseExcelFilterModal')?.addEventListener('click', () => document.getElementById('excelFilterModal')?.classList.add('hidden'));
+    document.getElementById('btnExcelCancel')?.addEventListener('click', () => document.getElementById('excelFilterModal')?.classList.add('hidden'));
+    document.getElementById('btnExcelApply')?.addEventListener('click', applyExcelCategoryFilter);
+    document.getElementById('btnExcelClearAll')?.addEventListener('click', clearExcelCategoryFilter);
+    document.getElementById('btnExcelSortAsc')?.addEventListener('click', () => { excelFilterState.sortMode = 'asc'; renderExcelFilterList(); });
+    document.getElementById('btnExcelSortDesc')?.addEventListener('click', () => { excelFilterState.sortMode = 'desc'; renderExcelFilterList(); });
+    document.getElementById('excelFilterSearch')?.addEventListener('input', renderExcelFilterList);
+
     el.btnToggleCamera.addEventListener('click', () => state.cameraRunning ? stopCamera() : startCamera());
     el.btnStartBarcodeScan.addEventListener('click', () => startCamera());
     document.getElementById('btnStopLiveCam').addEventListener('click', stopCamera);
@@ -2251,6 +2277,7 @@
       if (!el.addCategoryPanel.classList.contains('hidden')) el.newCategoryInput.focus();
     });
     document.getElementById('btnCancelAddCategory').addEventListener('click', () => el.addCategoryPanel.classList.add('hidden'));
+
     function addCategoryOptimistic(rawName, selectAfterAdd) {
       const name = String(rawName || '').replace(/\s+/g, ' ').trim();
       if (!name) return false;
@@ -2342,7 +2369,6 @@
     document.getElementById('btnCalPrev').addEventListener('click', () => stepCalendarMonth(-1));
     document.getElementById('btnCalNext').addEventListener('click', () => stepCalendarMonth(1));
 
-    // Chạm giữ & kéo sang trái/phải trên Lịch để chuyển tháng (hỗ trợ cả cảm ứng điện thoại & kéo chuột)
     (function initCalendarSwipe() {
       const calGridEl = el.calGrid;
       if (!calGridEl) return;
@@ -2389,10 +2415,8 @@
         if (isHorizontalDrag) {
           state.suppressCalClickUntil = Date.now() + 260;
           if (lastDx <= -SWIPE_THRESHOLD) {
-            // Kéo sang trái -> tháng tiếp theo
             stepCalendarMonth(1);
           } else if (lastDx >= SWIPE_THRESHOLD) {
-            // Kéo sang phải -> tháng trước
             stepCalendarMonth(-1);
           }
         }
@@ -2400,7 +2424,6 @@
         lastDx = 0;
       }
 
-      // Touch (điện thoại)
       calGridEl.addEventListener('touchstart', (e) => {
         if (e.touches && e.touches.length === 1) {
           onStart(e.touches[0].clientX, e.touches[0].clientY);
@@ -2414,7 +2437,6 @@
       calGridEl.addEventListener('touchend', onEnd, { passive: true });
       calGridEl.addEventListener('touchcancel', onEnd, { passive: true });
 
-      // Mouse drag (máy tính)
       calGridEl.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
         onStart(e.clientX, e.clientY);
@@ -2426,6 +2448,7 @@
         if (isTracking) onEnd();
       });
     })();
+
     document.getElementById('btnCalToday').addEventListener('click', () => { const t = new Date(); state.calYear = t.getFullYear(); state.calMonth = t.getMonth() + 1; renderCalendarView(); });
     function closeCalDayModal() {
       state.calSelectedIso = null;
@@ -2434,7 +2457,6 @@
     }
     document.getElementById('btnCloseCalDayModal').addEventListener('click', closeCalDayModal);
 
-    // Chạm/nhấn ra vùng nền bên ngoài cửa sổ phụ sẽ tự đóng (hỗ trợ cả click chuột & cảm ứng)
     (function initModalBackdropClose() {
       const backdropBindings = [
         { id: 'calDayModal', close: closeCalDayModal },
@@ -2451,6 +2473,7 @@
         });
       });
     })();
+
     document.querySelectorAll('.cal-filter-btn').forEach(btn => {
       btn.addEventListener('click', () => { state.calFilter = btn.dataset.calFilter; renderCalendarView(); });
     });
