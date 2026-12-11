@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v22)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v25)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -40,6 +40,33 @@
       border-color: #1a73e8 !important;
       background-color: #ffffff !important;
       box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.25) !important;
+    }
+    .drag-handle {
+      touch-action: none;
+      cursor: grab;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .drag-handle:active {
+      cursor: grabbing;
+    }
+    .drag-source-hidden {
+      opacity: 0.32;
+      transform: scale(0.98);
+    }
+    .drag-ghost {
+      position: fixed;
+      z-index: 9999;
+      pointer-events: none;
+      opacity: 0.94;
+      transform: scale(1.02) rotate(0.6deg);
+      box-shadow: 0 18px 36px -10px rgba(15, 23, 42, 0.32), 0 0 0 2px #1a73e8;
+      border-radius: 1rem;
+    }
+    .drop-zone-active {
+      border-color: #1a73e8 !important;
+      background-color: rgba(219, 234, 254, 0.65) !important;
+      box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.28);
     }
   </style>
 </head>
@@ -470,13 +497,28 @@
 
     <!-- Modal Chi tiết ngày trên Lịch -->
     <div id="calDayModal" class="hidden fixed inset-0 bg-slate-900/65 z-40 flex items-end sm:items-center justify-center p-3">
-      <div class="bg-white w-full max-w-[425px] rounded-3xl shadow-2xl overflow-hidden max-h-[85vh] flex flex-col">
-        <div class="bg-blue-50 border-b border-blue-100 px-4 py-3 flex items-center justify-between">
+      <div class="bg-white w-full max-w-[425px] rounded-3xl shadow-2xl overflow-hidden max-h-[86vh] flex flex-col">
+        <div class="bg-blue-50 border-b border-blue-100 px-4 pt-2.5 pb-3 space-y-1.5 shrink-0">
+          <!-- Thanh nút icon Nhóm sản phẩm nằm ngay phía trên dòng Ngày -->
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <button id="btnAddDayGroup" type="button" title="Tạo ô nhóm sản phẩm cho ngày này"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white hover:bg-blue-100/70 text-[#1a73e8] border border-blue-200 text-[11px] font-bold shadow-xs transition active:scale-95">
+                <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
+                <span>Nhóm sản phẩm</span>
+              </button>
+              <span id="dayGroupSyncBadge"
+                class="hidden inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[10px] font-semibold border transition">
+                <span id="dayGroupSyncIconWrap" class="inline-flex items-center"></span>
+                <span id="dayGroupSyncLabel">Đã tự lưu</span>
+              </span>
+            </div>
+            <button id="btnCloseCalDayModal" type="button" class="p-1.5 rounded-full text-slate-500 hover:bg-blue-100/70 transition"><i data-lucide="x" class="w-5 h-5"></i></button>
+          </div>
           <div>
             <h2 id="calDayModalTitle" class="text-sm font-bold text-slate-900">Ngày ...</h2>
             <p id="calDayModalSubtitle" class="text-[11px] text-slate-600"></p>
           </div>
-          <button id="btnCloseCalDayModal" type="button" class="p-1.5 rounded-full text-slate-500"><i data-lucide="x" class="w-5 h-5"></i></button>
         </div>
         <div id="calDayModalList" class="p-3.5 space-y-2.5 overflow-y-auto flex-1 bg-slate-50/60"></div>
       </div>
@@ -710,6 +752,7 @@
       history: [],
       calendarEvents: [],
       categories: [],
+      dayGroups: {},
       calYear: nowInit.getFullYear(),
       calMonth: nowInit.getMonth() + 1,
       calSelectedIso: null,
@@ -955,6 +998,8 @@
       state.history = [];
       state.calendarEvents = [];
       state.categories = [];
+      state.dayGroups = {};
+      resetDayGroupDraft_();
       state.selectedProduct = null;
       state.lastSelectedCategory = '';
       state.calSelectedIso = null;
@@ -1012,6 +1057,7 @@
       state.history = res.history || [];
       state.calendarEvents = res.calendarEvents || [];
       state.categories = Array.isArray(res.categories) ? res.categories : [];
+      state.dayGroups = (res.dayGroups && typeof res.dayGroups === 'object') ? res.dayGroups : {};
 
       const byBc = {};
       state.products.forEach(p => {
@@ -2103,9 +2149,526 @@
       }
     }
 
-    function openCalDayModal(iso, items) {
-      document.getElementById('calDayModalTitle').textContent = `Ngày ${formatDisplayDate(iso)}`;
+    // ==================== NHÓM SẢN PHẨM THEO NGÀY & TỰ ĐỘNG LƯU ====================
+    const dayGroupDraft = {
+      iso: null,
+      items: [],
+      groups: [],
+      editingGroupId: null,
+      syncState: 'idle' // 'idle' | 'saving' | 'saved' | 'error'
+    };
+
+    const dayGroupAutoSave = {
+      timers: {},
+      inFlight: {},
+      pending: {}
+    };
+
+    function resetDayGroupDraft_() {
+      dayGroupDraft.iso = null;
+      dayGroupDraft.items = [];
+      dayGroupDraft.groups = [];
+      dayGroupDraft.editingGroupId = null;
+      dayGroupDraft.syncState = 'idle';
+    }
+
+    function getDayItemGroupKey_(ev) {
+      const idPart = normalizeComparableCode_(ev.barcode) || normalizeComparableName_(ev.name);
+      return `${ev.type}|${idPart}|${ev.hsdIso || ev.dateIso || ''}`;
+    }
+
+    function cloneDayGroups_(list) {
+      return (Array.isArray(list) ? list : []).map((g, idx) => ({
+        id: String(g.id || `grp_${idx + 1}_${Date.now()}`),
+        name: String(g.name || `Nhóm ${idx + 1}`),
+        itemKeys: Array.isArray(g.itemKeys) ? g.itemKeys.slice() : []
+      }));
+    }
+
+    function updateDayGroupToolbarUI_() {
+      const badge = document.getElementById('dayGroupSyncBadge');
+      const iconWrap = document.getElementById('dayGroupSyncIconWrap');
+      const lbl = document.getElementById('dayGroupSyncLabel');
+      if (!badge || !lbl) return;
+
+      const iso = dayGroupDraft.iso;
+      const isSaving = Boolean(iso && (dayGroupAutoSave.inFlight[iso] || dayGroupAutoSave.timers[iso])) || dayGroupDraft.syncState === 'saving';
+      const isError = dayGroupDraft.syncState === 'error' && !isSaving;
+      const shouldShow = isSaving || isError || dayGroupDraft.syncState === 'saved' || dayGroupDraft.groups.length > 0;
+
+      badge.classList.toggle('hidden', !shouldShow);
+      if (!shouldShow) return;
+
+      if (isSaving) {
+        badge.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[10px] font-semibold border bg-blue-50 text-[#1a73e8] border-blue-200 transition';
+        if (iconWrap) iconWrap.innerHTML = '<i data-lucide="loader-2" class="w-3 h-3 animate-spin"></i>';
+        lbl.textContent = 'Đang tự lưu...';
+      } else if (isError) {
+        badge.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[10px] font-semibold border bg-rose-50 text-rose-700 border-rose-200 transition';
+        if (iconWrap) iconWrap.innerHTML = '<i data-lucide="alert-circle" class="w-3 h-3"></i>';
+        lbl.textContent = 'Lỗi tự lưu';
+      } else {
+        badge.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[10px] font-semibold border bg-emerald-50 text-emerald-700 border-emerald-200 transition';
+        if (iconWrap) iconWrap.innerHTML = '<i data-lucide="check" class="w-3 h-3"></i>';
+        lbl.textContent = 'Đã tự lưu';
+      }
+      if (window.lucide && iconWrap) lucide.createIcons({ nodes: [iconWrap] });
+    }
+
+    function syncDayGroupsStateLocal_(iso, groupsList) {
+      const cloned = cloneDayGroups_(groupsList);
+      if (cloned.length > 0) state.dayGroups[iso] = cloned;
+      else delete state.dayGroups[iso];
+      return cloned;
+    }
+
+    function flushAutoSaveDayGroups_(iso) {
+      if (!iso) return;
+      if (dayGroupAutoSave.timers[iso]) {
+        clearTimeout(dayGroupAutoSave.timers[iso]);
+        delete dayGroupAutoSave.timers[iso];
+      }
+      if (dayGroupAutoSave.inFlight[iso]) {
+        dayGroupAutoSave.pending[iso] = true;
+        return;
+      }
+
+      const token = getAuthToken();
+      if (!token) return;
+      const reqEpoch = state.authEpoch;
+      const snapshot = cloneDayGroups_(state.dayGroups[iso] || []);
+
+      dayGroupAutoSave.inFlight[iso] = true;
+      delete dayGroupAutoSave.pending[iso];
+      if (dayGroupDraft.iso === iso) {
+        dayGroupDraft.syncState = 'saving';
+        updateDayGroupToolbarUI_();
+      }
+
+      google.script.run
+        .withSuccessHandler((res) => {
+          delete dayGroupAutoSave.inFlight[iso];
+          if (reqEpoch !== state.authEpoch) return;
+
+          if (!res || !res.ok) {
+            if (dayGroupDraft.iso === iso) {
+              dayGroupDraft.syncState = 'error';
+              updateDayGroupToolbarUI_();
+            }
+            showToast((res && res.message) || 'Không thể tự lưu nhóm sản phẩm.', true);
+            return;
+          }
+
+          if (dayGroupAutoSave.pending[iso]) {
+            delete dayGroupAutoSave.pending[iso];
+            flushAutoSaveDayGroups_(iso);
+            return;
+          }
+
+          const saved = Array.isArray(res.groups) ? res.groups : [];
+          if (saved.length > 0) state.dayGroups[iso] = saved;
+          else delete state.dayGroups[iso];
+
+          if (dayGroupDraft.iso === iso) {
+            dayGroupDraft.syncState = 'saved';
+            updateDayGroupToolbarUI_();
+          }
+        })
+        .withFailureHandler((err) => {
+          delete dayGroupAutoSave.inFlight[iso];
+          if (reqEpoch !== state.authEpoch) return;
+          if (dayGroupDraft.iso === iso) {
+            dayGroupDraft.syncState = 'error';
+            updateDayGroupToolbarUI_();
+          }
+          showToast('Lỗi tự lưu nhóm: ' + ((err && err.message) || err), true);
+        })
+        .saveDayProductGroups(token, iso, snapshot);
+    }
+
+    function scheduleAutoSaveDayGroups_(iso, immediate = false) {
+      if (!iso) return;
+      syncDayGroupsStateLocal_(iso, dayGroupDraft.groups);
+      if (dayGroupDraft.iso === iso) {
+        dayGroupDraft.syncState = 'saving';
+        updateDayGroupToolbarUI_();
+      }
+      if (dayGroupAutoSave.timers[iso]) {
+        clearTimeout(dayGroupAutoSave.timers[iso]);
+        delete dayGroupAutoSave.timers[iso];
+      }
+      if (immediate) {
+        flushAutoSaveDayGroups_(iso);
+      } else {
+        dayGroupAutoSave.timers[iso] = setTimeout(() => {
+          delete dayGroupAutoSave.timers[iso];
+          flushAutoSaveDayGroups_(iso);
+        }, 350);
+      }
+    }
+
+    function addNewDayGroup_() {
+      if (!dayGroupDraft.iso) return;
+      const newId = `grp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const nextNum = dayGroupDraft.groups.length + 1;
+      dayGroupDraft.groups.unshift({
+        id: newId,
+        name: `Nhóm ${nextNum}`,
+        itemKeys: []
+      });
+      dayGroupDraft.editingGroupId = newId;
+      renderCalDayModalContent_();
+      scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
+      setTimeout(() => {
+        const inp = document.getElementById(`grpNameInput_${newId}`);
+        if (inp) { inp.focus(); inp.select(); }
+      }, 30);
+    }
+
+    function commitRenameDayGroup_(groupId, rawName) {
+      const grp = dayGroupDraft.groups.find(g => g.id === groupId);
+      let changed = false;
+      if (grp) {
+        const clean = String(rawName || '').replace(/[\u00A0\s]+/g, ' ').trim();
+        if (clean && clean !== grp.name) {
+          grp.name = clean;
+          changed = true;
+        }
+      }
+      dayGroupDraft.editingGroupId = null;
+      renderCalDayModalContent_();
+      if (changed && dayGroupDraft.iso) {
+        scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
+      }
+    }
+
+    function deleteDayGroup_(groupId) {
+      const idx = dayGroupDraft.groups.findIndex(g => g.id === groupId);
+      if (idx === -1) return;
+      dayGroupDraft.groups.splice(idx, 1);
+      if (dayGroupDraft.editingGroupId === groupId) dayGroupDraft.editingGroupId = null;
+      renderCalDayModalContent_();
+      if (dayGroupDraft.iso) {
+        scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
+      }
+    }
+
+    function moveItemToDayGroup_(itemKey, targetGroupId) {
+      if (!itemKey) return false;
+      let prevGroupId = '__ungrouped__';
+      dayGroupDraft.groups.forEach(g => {
+        if (g.itemKeys.includes(itemKey)) prevGroupId = g.id;
+      });
+      if (prevGroupId === targetGroupId) return false;
+
+      dayGroupDraft.groups.forEach(g => {
+        g.itemKeys = g.itemKeys.filter(k => k !== itemKey);
+      });
+      if (targetGroupId && targetGroupId !== '__ungrouped__') {
+        const target = dayGroupDraft.groups.find(g => g.id === targetGroupId);
+        if (target && !target.itemKeys.includes(itemKey)) {
+          target.itemKeys.push(itemKey);
+        }
+      }
+      renderCalDayModalContent_();
+      if (dayGroupDraft.iso) {
+        scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
+      }
+      return true;
+    }
+
+    function renderDayProductCardHtml_(ev, showDragHandle) {
+      const isRed = ev.type === 'red';
+      const isBao = ev.status === 'bao_date';
+      const isHet = ev.status === 'het';
+      const itemKey = getDayItemGroupKey_(ev);
+      return `
+        <div data-item-key="${escapeHtml(itemKey)}"
+          class="day-item-card ${isRed ? 'bg-rose-50 border-rose-200' : 'bg-emerald-50 border-emerald-200'} border rounded-2xl p-2.5 flex items-center justify-between gap-2 transition select-none">
+          ${showDragHandle ? `
+            <div class="drag-handle p-1 -ml-1 text-slate-400 hover:text-[#1a73e8] shrink-0 flex items-center justify-center" title="Giữ và kéo vào nhóm">
+              <i data-lucide="grip-vertical" class="w-4 h-4"></i>
+            </div>
+          ` : ''}
+          <div class="min-w-0 flex-1">
+            <span class="text-[10px] font-bold ${isRed ? 'bg-rose-600' : 'bg-emerald-600'} text-white px-1.5 py-0.5 rounded">
+              ${isRed ? 'BÁO DATE' : 'BÁO MAIL'}
+            </span>
+            <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBao ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
+            <div class="text-[11px] text-slate-600">HSD: ${escapeHtml(ev.hsdDisplay)} ${ev.category ? '• ' + escapeHtml(ev.category) : ''}</div>
+          </div>
+          <div class="flex flex-col gap-1 shrink-0">
+            <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="${ev.type}" data-st="bao_date" type="button"
+              class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
+              ${ev.type === 'green' ? 'Báo mail' : 'Báo date'}
+            </button>
+            ${isRed ? `
+              <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="het" type="button"
+                class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isHet ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-rose-200 text-rose-700'}">
+                Hết
+              </button>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    function bindDayCardDragAndDrop_(listEl) {
+      if (dayGroupDraft.groups.length === 0) return;
+
+      const startDrag = (cardEl, startEvent) => {
+        const itemKey = cardEl.dataset.itemKey;
+        if (!itemKey) return;
+        const pointerId = startEvent.pointerId;
+        const startX = startEvent.clientX;
+        const startY = startEvent.clientY;
+        let dragging = false;
+        let ghostEl = null;
+        let offsetX = 0;
+        let offsetY = 0;
+        let activeZone = null;
+
+        const clearActiveZone = () => {
+          if (activeZone) {
+            activeZone.classList.remove('drop-zone-active');
+            activeZone = null;
+          }
+        };
+
+        const onMove = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          const dx = ev.clientX - startX;
+          const dy = ev.clientY - startY;
+          if (!dragging) {
+            if (Math.hypot(dx, dy) < 6) return;
+            dragging = true;
+            const rect = cardEl.getBoundingClientRect();
+            offsetX = startX - rect.left;
+            offsetY = startY - rect.top;
+            ghostEl = cardEl.cloneNode(true);
+            ghostEl.classList.add('drag-ghost');
+            ghostEl.style.width = `${rect.width}px`;
+            ghostEl.style.left = `${rect.left}px`;
+            ghostEl.style.top = `${rect.top}px`;
+            document.body.appendChild(ghostEl);
+            cardEl.classList.add('drag-source-hidden');
+          }
+          if (ev.cancelable) ev.preventDefault();
+          if (ghostEl) {
+            ghostEl.style.left = `${ev.clientX - offsetX}px`;
+            ghostEl.style.top = `${ev.clientY - offsetY}px`;
+          }
+
+          // Cuộn mượt danh sách khi kéo gần mép trên/dưới
+          const listRect = listEl.getBoundingClientRect();
+          if (ev.clientY < listRect.top + 42) {
+            listEl.scrollTop -= 10;
+          } else if (ev.clientY > listRect.bottom - 42) {
+            listEl.scrollTop += 10;
+          }
+
+          const elems = document.elementsFromPoint(ev.clientX, ev.clientY);
+          let foundZone = null;
+          for (let i = 0; i < elems.length; i++) {
+            const z = elems[i].closest && elems[i].closest('[data-drop-group-id]');
+            if (z) { foundZone = z; break; }
+          }
+          if (foundZone !== activeZone) {
+            clearActiveZone();
+            if (foundZone) {
+              activeZone = foundZone;
+              activeZone.classList.add('drop-zone-active');
+            }
+          }
+        };
+
+        const cleanup = (ev) => {
+          if (ev && ev.pointerId !== pointerId) return;
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          cardEl.classList.remove('drag-source-hidden');
+          if (ghostEl && ghostEl.parentNode) ghostEl.parentNode.removeChild(ghostEl);
+          ghostEl = null;
+          clearActiveZone();
+        };
+
+        const onUp = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          const dropTargetId = activeZone ? activeZone.dataset.dropGroupId : null;
+          const wasDragging = dragging;
+          cleanup(ev);
+          if (wasDragging && dropTargetId) {
+            moveItemToDayGroup_(itemKey, dropTargetId);
+          }
+        };
+
+        const onCancel = (ev) => cleanup(ev);
+
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+      };
+
+      listEl.querySelectorAll('.day-item-card').forEach(cardEl => {
+        const handleEl = cardEl.querySelector('.drag-handle');
+        if (handleEl) {
+          handleEl.addEventListener('pointerdown', (e) => {
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            e.stopPropagation();
+            startDrag(cardEl, e);
+          });
+        }
+        // Trên máy tính (chuột), cho phép kéo ở bất kỳ vị trí nào trên thẻ (trừ nút bấm)
+        cardEl.addEventListener('pointerdown', (e) => {
+          if (e.pointerType !== 'mouse' || e.button !== 0) return;
+          if (e.target.closest('button, input, .drag-handle')) return;
+          startDrag(cardEl, e);
+        });
+      });
+    }
+
+    function renderCalDayModalContent_() {
+      const iso = dayGroupDraft.iso;
+      const dedupedItems = dayGroupDraft.items || [];
       const listEl = document.getElementById('calDayModalList');
+      const hasGroups = dayGroupDraft.groups.length > 0;
+
+      document.getElementById('calDayModalTitle').textContent = `Ngày ${formatDisplayDate(iso)}`;
+      document.getElementById('calDayModalSubtitle').textContent = hasGroups
+        ? `${dedupedItems.length} sản phẩm • ${dayGroupDraft.groups.length} nhóm (kéo thả vào ô nhóm)`
+        : `${dedupedItems.length} sản phẩm`;
+      updateDayGroupToolbarUI_();
+
+      const itemByKey = {};
+      dedupedItems.forEach(ev => {
+        itemByKey[getDayItemGroupKey_(ev)] = ev;
+      });
+
+      const assignedKeys = new Set();
+      let html = '';
+
+      if (hasGroups) {
+        dayGroupDraft.groups.forEach(grp => {
+          const grpItems = [];
+          (grp.itemKeys || []).forEach(k => {
+            if (itemByKey[k] && !assignedKeys.has(k)) {
+              assignedKeys.add(k);
+              grpItems.push(itemByKey[k]);
+            }
+          });
+          const isEditing = dayGroupDraft.editingGroupId === grp.id;
+          html += `
+            <div data-drop-group-id="${escapeHtml(grp.id)}"
+              class="rounded-2xl border-2 border-dashed border-blue-300 bg-white p-2.5 space-y-2 transition">
+              <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                ${isEditing ? `
+                  <div class="flex items-center gap-1.5 flex-1 min-w-0">
+                    <input id="grpNameInput_${escapeHtml(grp.id)}" type="text" value="${escapeHtml(grp.name)}" maxlength="60" placeholder="Nhập tên nhóm..."
+                      class="grp-rename-input flex-1 min-w-0 px-2.5 py-1 text-xs font-bold text-slate-900 bg-blue-50/70 border border-[#1a73e8] rounded-lg focus:outline-none" />
+                    <button data-confirm-grp="${escapeHtml(grp.id)}" type="button"
+                      class="btn-confirm-rename-grp p-1.5 rounded-lg bg-[#1a73e8] text-white shrink-0" title="Xác nhận tên nhóm">
+                      <i data-lucide="check" class="w-3.5 h-3.5"></i>
+                    </button>
+                  </div>
+                ` : `
+                  <button data-edit-grp="${escapeHtml(grp.id)}" type="button"
+                    class="btn-edit-grp flex items-center gap-1.5 min-w-0 flex-1 text-left group" title="Bấm để đổi tên nhóm">
+                    <i data-lucide="folder" class="w-4 h-4 text-[#1a73e8] shrink-0"></i>
+                    <span class="text-xs font-bold text-slate-900 truncate group-hover:text-[#1a73e8]">${escapeHtml(grp.name)}</span>
+                    <i data-lucide="pencil" class="w-3 h-3 text-slate-400 group-hover:text-[#1a73e8] shrink-0"></i>
+                  </button>
+                `}
+                <div class="flex items-center gap-1 shrink-0">
+                  <span class="text-[10px] font-bold text-[#1a73e8] bg-blue-50 px-2 py-0.5 rounded-full">${grpItems.length} SP</span>
+                  <button data-del-grp="${escapeHtml(grp.id)}" type="button" title="Xóa ô nhóm (giữ nguyên sản phẩm)"
+                    class="btn-del-grp p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                  </button>
+                </div>
+              </div>
+              <div class="space-y-2 min-h-[40px]">
+                ${grpItems.length > 0
+                  ? grpItems.map(ev => renderDayProductCardHtml_(ev, true)).join('')
+                  : `<div class="py-3 text-center text-[11px] text-slate-400 italic">Kéo thả sản phẩm vào đây...</div>`
+                }
+              </div>
+            </div>
+          `;
+        });
+      }
+
+      const ungroupedItems = dedupedItems.filter(ev => !assignedKeys.has(getDayItemGroupKey_(ev)));
+      if (hasGroups) {
+        html += `
+          <div data-drop-group-id="__ungrouped__"
+            class="rounded-2xl border border-dashed border-slate-300 bg-slate-100/60 p-2.5 space-y-2 transition">
+            <div class="flex items-center justify-between text-[11px] font-semibold text-slate-500 px-0.5">
+              <span>Chưa phân nhóm</span>
+              <span>${ungroupedItems.length} SP</span>
+            </div>
+            ${ungroupedItems.length > 0
+              ? ungroupedItems.map(ev => renderDayProductCardHtml_(ev, true)).join('')
+              : `<div class="py-2 text-center text-[11px] text-slate-400 italic">Kéo sản phẩm vào đây để bỏ khỏi nhóm</div>`
+            }
+          </div>
+        `;
+      } else {
+        html += dedupedItems.map(ev => renderDayProductCardHtml_(ev, false)).join('');
+      }
+
+      listEl.innerHTML = html;
+
+      listEl.querySelectorAll('.btn-status-chk').forEach(b => {
+        b.addEventListener('click', () => toggleIndependentStatus(b.dataset.recId, b.dataset.evType, b.dataset.st));
+      });
+      listEl.querySelectorAll('.btn-edit-grp').forEach(b => {
+        b.addEventListener('click', () => {
+          const gid = b.dataset.editGrp;
+          dayGroupDraft.editingGroupId = gid;
+          renderCalDayModalContent_();
+          setTimeout(() => {
+            const inp = document.getElementById(`grpNameInput_${gid}`);
+            if (inp) { inp.focus(); inp.select(); }
+          }, 20);
+        });
+      });
+      listEl.querySelectorAll('.btn-confirm-rename-grp').forEach(b => {
+        b.addEventListener('click', () => {
+          const gid = b.dataset.confirmGrp;
+          const inp = document.getElementById(`grpNameInput_${gid}`);
+          commitRenameDayGroup_(gid, inp ? inp.value : '');
+        });
+      });
+      listEl.querySelectorAll('.grp-rename-input').forEach(inp => {
+        inp.addEventListener('keydown', (e) => {
+          const gid = inp.id.replace('grpNameInput_', '');
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitRenameDayGroup_(gid, inp.value);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            dayGroupDraft.editingGroupId = null;
+            renderCalDayModalContent_();
+          }
+        });
+        inp.addEventListener('blur', () => {
+          setTimeout(() => {
+            if (dayGroupDraft.editingGroupId === inp.id.replace('grpNameInput_', '')) {
+              commitRenameDayGroup_(dayGroupDraft.editingGroupId, inp.value);
+            }
+          }, 120);
+        });
+      });
+      listEl.querySelectorAll('.btn-del-grp').forEach(b => {
+        b.addEventListener('click', () => deleteDayGroup_(b.dataset.delGrp));
+      });
+
+      bindDayCardDragAndDrop_(listEl);
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function openCalDayModal(iso, items) {
       const seenModalKeys = {};
       const dedupedItems = (items || []).filter(ev => {
         const k = `${ev.type}|${normalizeComparableCode_(ev.barcode) || normalizeComparableName_(ev.name)}|${ev.dateIso}|${ev.hsdIso}`;
@@ -2113,40 +2676,17 @@
         seenModalKeys[k] = true;
         return true;
       });
-      document.getElementById('calDayModalSubtitle').textContent = `${dedupedItems.length} sản phẩm`;
-      listEl.innerHTML = dedupedItems.map(ev => {
-        const isRed = ev.type === 'red';
-        const isBao = ev.status === 'bao_date';
-        const isHet = ev.status === 'het';
-        return `
-          <div class="${isRed ? 'bg-rose-50 border-rose-200' : 'bg-emerald-50 border-emerald-200'} border rounded-2xl p-3 flex items-center justify-between gap-2">
-            <div class="min-w-0 flex-1">
-              <span class="text-[10px] font-bold ${isRed ? 'bg-rose-600' : 'bg-emerald-600'} text-white px-1.5 py-0.5 rounded">
-                ${isRed ? 'BÁO DATE' : 'BÁO MAIL'}
-              </span>
-              <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBao ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
-              <div class="text-[11px] text-slate-600">HSD: ${escapeHtml(ev.hsdDisplay)} ${ev.category ? '• ' + escapeHtml(ev.category) : ''}</div>
-            </div>
-            <div class="flex flex-col gap-1 shrink-0">
-              <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="${ev.type}" data-st="bao_date" type="button"
-                class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
-                ${ev.type === 'green' ? 'Báo mail' : 'Báo date'}
-              </button>
-              ${isRed ? `
-                <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="het" type="button"
-                  class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isHet ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-rose-200 text-rose-700'}">
-                  Hết
-                </button>
-              ` : ''}
-            </div>
-          </div>
-        `;
-      }).join('');
-      listEl.querySelectorAll('.btn-status-chk').forEach(b => {
-        b.addEventListener('click', () => toggleIndependentStatus(b.dataset.recId, b.dataset.evType, b.dataset.st));
-      });
+      if (dayGroupDraft.iso !== iso) {
+        dayGroupDraft.iso = iso;
+        dayGroupDraft.groups = cloneDayGroups_(state.dayGroups[iso] || []);
+        dayGroupDraft.editingGroupId = null;
+        dayGroupDraft.syncState = (dayGroupAutoSave.inFlight[iso] || dayGroupAutoSave.timers[iso])
+          ? 'saving'
+          : (dayGroupDraft.groups.length > 0 ? 'saved' : 'idle');
+      }
+      dayGroupDraft.items = dedupedItems;
+      renderCalDayModalContent_();
       document.getElementById('calDayModal').classList.remove('hidden');
-      if (window.lucide) lucide.createIcons();
     }
 
     function renderHistory() {
@@ -2581,11 +3121,29 @@
 
     document.getElementById('btnCalToday').addEventListener('click', () => { const t = new Date(); state.calYear = t.getFullYear(); state.calMonth = t.getMonth() + 1; renderCalendarView(); });
     function closeCalDayModal() {
+      const closingIso = dayGroupDraft.iso;
+      if (closingIso && dayGroupDraft.editingGroupId) {
+        const activeInp = document.getElementById(`grpNameInput_${dayGroupDraft.editingGroupId}`);
+        if (activeInp) {
+          const grp = dayGroupDraft.groups.find(g => g.id === dayGroupDraft.editingGroupId);
+          const clean = String(activeInp.value || '').replace(/[\u00A0\s]+/g, ' ').trim();
+          if (grp && clean && clean !== grp.name) {
+            grp.name = clean;
+            syncDayGroupsStateLocal_(closingIso, dayGroupDraft.groups);
+            dayGroupAutoSave.timers[closingIso] = dayGroupAutoSave.timers[closingIso] || true;
+          }
+        }
+      }
+      if (closingIso && dayGroupAutoSave.timers[closingIso]) {
+        flushAutoSaveDayGroups_(closingIso);
+      }
       state.calSelectedIso = null;
+      resetDayGroupDraft_();
       const m = document.getElementById('calDayModal');
       if (m) m.classList.add('hidden');
     }
     document.getElementById('btnCloseCalDayModal').addEventListener('click', closeCalDayModal);
+    document.getElementById('btnAddDayGroup')?.addEventListener('click', addNewDayGroup_);
 
     (function initModalBackdropClose() {
       const backdropBindings = [
