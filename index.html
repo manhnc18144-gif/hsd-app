@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v32)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v34)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -507,7 +507,7 @@
         </div>
         <div class="grid grid-cols-3 gap-1.5 text-[11px] font-semibold">
           <button data-hist-filter="bao_truoc" type="button" class="hist-filter-btn py-1.5 rounded-xl bg-emerald-600 text-white">Báo trước <span id="histCountAll">(0)</span></button>
-          <button data-hist-filter="pending" type="button" class="hist-filter-btn py-1.5 rounded-xl bg-amber-50 text-amber-800">Chưa xử lý <span id="histCountGreen">(0)</span></button>
+          <button data-hist-filter="pending" type="button" class="hist-filter-btn py-1.5 rounded-xl bg-amber-50 text-amber-800">Đến hạn <span id="histCountGreen">(0)</span></button>
           <button data-hist-filter="all_records" type="button" class="hist-filter-btn py-1.5 rounded-xl bg-slate-100 text-slate-700">Tất cả SP <span id="histCountRed">(0)</span></button>
         </div>
         <div id="historyList" class="space-y-2.5"></div>
@@ -646,7 +646,7 @@
 
           <label id="baoTruocMarkBaoDateWrap" class="hidden flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 cursor-pointer select-none">
             <input id="baoTruocMarkBaoDateChk" type="checkbox" class="w-4 h-4 rounded border-slate-300 accent-slate-800 shrink-0" />
-            <span class="text-[11px] font-medium text-slate-700 leading-snug">Đánh dấu trạng thái <strong class="text-slate-900">Đã báo date</strong> (gạch ngang &amp; đổi viền lịch xanh nhạt)</span>
+            <span class="text-[11px] font-medium text-slate-700 leading-snug">Đánh dấu trạng thái <strong class="text-slate-900">Đã báo date</strong> (gạch ngang &amp; giữ khung viền xanh đậm trên lịch)</span>
           </label>
 
           <div id="baoTruocErrorBox" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs px-3 py-2 rounded-xl font-medium"></div>
@@ -2878,18 +2878,18 @@
       if (metaEl) metaEl.textContent = [ev.barcode ? `Mã: ${ev.barcode}` : '', ev.category || ''].filter(Boolean).join(' • ');
       if (errEl) errEl.classList.add('hidden');
 
-      if (markWrap && markChk) {
-        markWrap.classList.toggle('hidden', ev.type !== 'red');
-        markChk.checked = isBaoDate;
-      }
-
       const existing = (ev.status === 'het') ? null : (state.baoTruocMap || {})[itemKey];
       if (existing && existing.days > 0) {
         inp.value = String(existing.days);
         if (removeBtn) removeBtn.classList.remove('hidden');
       } else {
-        inp.value = (ev.type === 'red' && isBaoDate) ? '' : getSavedLastBaoTruocDays_();
+        inp.value = getSavedLastBaoTruocDays_();
         if (removeBtn) removeBtn.classList.add('hidden');
+      }
+
+      if (markWrap && markChk) {
+        markWrap.classList.toggle('hidden', ev.type !== 'red');
+        markChk.checked = isBaoDate || Boolean(existing && existing.days > 0) || Boolean(inp.value.trim());
       }
 
       updateBaoTruocPreview_();
@@ -3002,9 +3002,16 @@
           return Boolean(bt && bt.days > 0 && bt.notifyDateIso);
         }).length;
 
-        // Chỉ cần tích 1 trong 2 nút ("Báo date"/"Báo mail" hoặc "Hết") là tính đã xử lý -> chuyển viền màu xanh nhạt (#90E0EF)
-        const hasUnhandled = list.some(ev => !(ev.status || ''));
-        const cellStyle = hasUnhandled
+        // Nguyên tắc khung viền lịch:
+        // - Còn sản phẩm chưa xử lý hoặc đang ở trạng thái "Báo date" (red) -> giữ khung viền xanh đậm (#023E8A)
+        // - Chỉ khi toàn bộ sản phẩm Báo date đã chuyển sang "Hết" (và Báo mail đã xử lý) -> chuyển viền xanh nhạt (#90E0EF)
+        const hasActiveNotHet = list.some(ev => {
+          const st = ev.status || '';
+          if (!st) return true;
+          if (ev.type === 'red' && st === 'bao_date') return true;
+          return false;
+        });
+        const cellStyle = hasActiveNotHet
           ? 'border: 2.5px solid #023E8A; background-color: #f8fcff;'
           : isToday
             ? 'border: 2px solid #90E0EF; background-color: rgba(144, 224, 239, 0.22);'
@@ -3016,7 +3023,9 @@
 
         const tags = list.slice(0, 2).map(ev => {
           let cls = ev.type === 'red' ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800';
-          if (ev.status === 'bao_date') cls = 'bg-slate-800 text-white strike-white';
+          const btOfEv = btMap[getDayItemGroupKey_(ev)];
+          const hasActiveBt = ev.type === 'red' && ev.status !== 'het' && Boolean(btOfEv && btOfEv.days > 0);
+          if (ev.status === 'bao_date' || hasActiveBt) cls = 'bg-slate-800 text-white strike-white';
           else if (ev.status === 'het') cls = 'bg-rose-50 text-rose-700 border border-rose-300 strike-red';
           return `<div class="${cls} w-full truncate text-[8px] font-semibold px-1 py-[1px] rounded">${escapeHtml(ev.name)}</div>`;
         }).join('');
@@ -3026,7 +3035,7 @@
           <button data-cal-iso="${iso}" type="button" style="${cellStyle}" class="cal-day-btn min-h-[60px] rounded-xl p-1 flex flex-col items-start gap-0.5 overflow-hidden transition">
             <div class="w-full flex items-center justify-between gap-0.5 leading-none">
               ${btIconHtml}
-              <span class="text-[10px] font-bold ${hasUnhandled ? 'text-[#023E8A]' : 'text-slate-700'}">${dayNum}</span>
+              <span class="text-[10px] font-bold ${hasActiveNotHet ? 'text-[#023E8A]' : 'text-slate-700'}">${dayNum}</span>
             </div>
             <div class="w-full space-y-0.5">${tags}${extra}</div>
           </button>
@@ -3500,6 +3509,7 @@
       const hasGroups = dayGroupDraft.groups.length > 0;
 
       const hasBt = !isHet && Boolean(btEntry && btEntry.days > 0);
+      const isBaoVisual = isBao || (isRed && hasBt);
       const btBtnHtml = hasBt
         ? `<button data-bt-key="${escapeHtml(itemKey)}" type="button" title="Chỉnh sửa hoặc bỏ Báo trước"
             class="btn-open-bao-truoc inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-500 bg-emerald-100/90 hover:bg-emerald-200/80 text-emerald-900 text-[10px] font-bold transition active:scale-95">
@@ -3526,13 +3536,13 @@
                 ${btBtnHtml}
                 ${ev._pendingSync ? `<span class="text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded animate-pulse">Đang lưu...</span>` : ''}
               </div>
-              <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBao ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
+              <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBaoVisual ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
               <div class="text-[11px] text-slate-600">HSD: ${escapeHtml(ev.hsdDisplay)} ${ev.category ? '• ' + escapeHtml(ev.category) : ''}</div>
             </div>
             <div class="flex flex-col gap-1 shrink-0">
               ${isRed ? `
                 <button data-bt-key="${escapeHtml(itemKey)}" type="button" title="Ấn để nhập số ngày báo trước hoặc đánh dấu Báo date"
-                  class="btn-open-bao-truoc px-2.5 py-1 rounded-full border text-[10px] font-semibold transition active:scale-95 ${isBao ? 'bg-slate-800 border-slate-800 text-white' : (hasBt ? 'bg-emerald-50 border-emerald-400 text-emerald-800' : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-400')}">
+                  class="btn-open-bao-truoc px-2.5 py-1 rounded-full border text-[10px] font-semibold transition active:scale-95 ${isBaoVisual ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700 hover:border-slate-500'}">
                   Báo date
                 </button>
               ` : `
@@ -4180,7 +4190,7 @@
       const q = (el.historySearch.value || '').trim().toLowerCase();
 
       const allBtEntries = getBaoTruocEntriesList_().filter(it => matchesSelectedCategories_(it.ev.category));
-      const pendingBtEntries = allBtEntries.filter(it => !(it.ev.status || ''));
+      const pendingBtEntries = allBtEntries.filter(it => diffDaysFromToday(it.notifyDateIso) <= 0);
       const catMatchedHistory = state.history.filter(r => matchesSelectedCategories_(r.category));
 
       el.histCountAll.textContent = `(${allBtEntries.length})`;
@@ -4251,7 +4261,7 @@
             <div class="mx-auto w-10 h-10 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center">
               ${getBaoTruocIconSvg_(22)}
             </div>
-            <div class="text-xs font-bold text-slate-800">${state.histFilter === 'pending' ? 'Không còn sản phẩm báo trước nào chưa xử lý.' : 'Chưa có sản phẩm nào trong mục Báo trước.'}</div>
+            <div class="text-xs font-bold text-slate-800">${state.histFilter === 'pending' ? 'Chưa có sản phẩm báo trước nào đến hạn hôm nay.' : 'Chưa có sản phẩm nào trong mục Báo trước.'}</div>
             <p class="text-[11px] text-slate-500">Mở một ngày trên <strong>Lịch</strong>, bấm nút <strong>Báo date</strong> của sản phẩm để nhập số ngày báo trước.</p>
           </div>
         `;
@@ -4285,6 +4295,7 @@
           const isRed = ev.type === 'red';
           const isBao = ev.status === 'bao_date';
           const isHet = ev.status === 'het';
+          const isBaoVisual = isBao || (isRed && !isHet);
           return `
             <div class="${isRed ? 'bg-rose-50/90 border-rose-200' : 'bg-emerald-50/90 border-emerald-200'} border rounded-2xl p-2.5 flex items-center justify-between gap-2">
               <div class="min-w-0 flex-1">
@@ -4299,14 +4310,21 @@
                   </button>
                   ${ev.category ? `<span class="text-[10px] font-semibold bg-white text-[#1a73e8] border border-blue-200 px-1.5 py-0.5 rounded">${escapeHtml(ev.category)}</span>` : ''}
                 </div>
-                <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBao ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
+                <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBaoVisual ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
                 <div class="text-[11px] text-slate-600">HSD: <strong>${escapeHtml(ev.hsdDisplay || formatDisplayDate(ev.dateIso))}</strong>${ev.barcode ? ' • <span class="font-mono">' + escapeHtml(ev.barcode) + '</span>' : ''}</div>
               </div>
               <div class="flex flex-col gap-1 shrink-0">
-                <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="${ev.type}" data-st="bao_date" type="button"
-                  class="btn-bt-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
-                  ${ev.type === 'green' ? 'Báo mail' : 'Báo date'}
-                </button>
+                ${isRed ? `
+                  <button data-bt-edit-key="${escapeHtml(it.itemKey)}" type="button" title="Đổi số ngày báo trước hoặc bỏ báo trước"
+                    class="btn-bt-tab-edit px-2.5 py-1 rounded-full border text-[10px] font-semibold transition active:scale-95 ${isBaoVisual ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
+                    Báo date
+                  </button>
+                ` : `
+                  <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="${ev.type}" data-st="bao_date" type="button"
+                    class="btn-bt-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
+                    Báo mail
+                  </button>
+                `}
                 ${isRed ? `
                   <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="het" type="button"
                     class="btn-bt-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isHet ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-rose-200 text-rose-700'}">
@@ -4934,6 +4952,8 @@
       const digits = e.target.value.replace(/\D/g, '');
       if (e.target.value !== digits) e.target.value = digits;
       setSavedLastBaoTruocDays_(digits);
+      const markChk = document.getElementById('baoTruocMarkBaoDateChk');
+      if (markChk && digits && parseInt(digits, 10) > 0) markChk.checked = true;
       updateBaoTruocPreview_();
     });
     document.getElementById('btnClearBaoTruocDays')?.addEventListener('click', () => {
@@ -4949,16 +4969,24 @@
         if (!inp) return;
         inp.value = btn.dataset.btDays || '';
         setSavedLastBaoTruocDays_(inp.value);
+        const markChk = document.getElementById('baoTruocMarkBaoDateChk');
+        if (markChk && inp.value) markChk.checked = true;
         updateBaoTruocPreview_();
       });
     });
     document.getElementById('btnRemoveBaoTruoc')?.addEventListener('click', () => {
       if (!baoTruocModalState.itemKey) return;
       const key = baoTruocModalState.itemKey;
+      const ev = baoTruocModalState.ev;
       persistBaoTruocChange_(key, 0, '');
       closeBaoTruocModal_();
-      renderNavigation();
-      showToast('Đã bỏ khỏi mục Báo trước');
+      if (ev && ev.type === 'red' && ev.status === 'bao_date') {
+        const okStatus = setEventStatus_(ev.recordId, ev.type, '', { silentSuccess: true });
+        if (!okStatus) renderNavigation();
+      } else {
+        renderNavigation();
+      }
+      showToast('Đã bỏ báo trước & đặt lại nút Báo date');
     });
     document.getElementById('baoTruocForm')?.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -5000,20 +5028,18 @@
         return;
       }
 
-      const wasHet = baoTruocModalState.initialStatus === 'het';
       setSavedLastBaoTruocDays_(String(days));
       persistBaoTruocChange_(itemKey, days, notifyDateIso);
       closeBaoTruocModal_();
 
-      if (statusChanged || wasHet) {
-        const targetStatus = wantBaoDate ? 'bao_date' : '';
-        const okStatus = setEventStatus_(ev.recordId, ev.type, targetStatus, { silentSuccess: true });
+      // Mặc định khi đã nhập ngày báo trước -> luôn chuyển nút Báo date sang trạng thái màu đen ('bao_date')
+      if (ev.type === 'red' && ev.status !== 'bao_date') {
+        const okStatus = setEventStatus_(ev.recordId, ev.type, 'bao_date', { silentSuccess: true });
         if (!okStatus) renderNavigation();
-        showToast(`Đã lưu Báo trước (${formatDisplayDate(notifyDateIso)}) & cập nhật trạng thái`);
       } else {
         renderNavigation();
-        showToast(`Đã đưa vào tab Báo trước (ngày ${formatDisplayDate(notifyDateIso)})`);
       }
+      showToast(`Đã báo date & đưa vào tab Báo trước (${formatDisplayDate(notifyDateIso)})`);
     });
 
     el.historySearch.addEventListener('input', renderHistory);
