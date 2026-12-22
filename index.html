@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v25)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v26)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -142,6 +142,27 @@
         </button>
       </div>
     </header>
+
+    <!-- Thanh trạng thái lưu nền & Cảnh báo lỗi/trùng từ máy chủ -->
+    <div id="bgSyncBarWrap" class="hidden sticky top-[58px] z-20">
+      <div id="bgSyncStatusBar" class="hidden px-3.5 py-1.5 text-[11px] font-semibold flex items-center justify-between gap-2 border-b transition">
+        <span class="flex items-center gap-1.5 min-w-0">
+          <span id="bgSyncStatusIcon" class="shrink-0 inline-flex items-center"></span>
+          <span id="bgSyncStatusText" class="truncate"></span>
+        </span>
+        <span id="bgSyncQueueCount" class="shrink-0 font-mono text-[10px] px-1.5 py-0.5 rounded-full"></span>
+      </div>
+      <div id="bgSyncAlertPanel" class="hidden bg-rose-600 text-white px-3 py-2.5 shadow-md space-y-2 max-h-[42vh] overflow-y-auto">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-bold flex items-center gap-1.5">
+            <i data-lucide="octagon-alert" class="w-4 h-4 shrink-0"></i>
+            <span id="bgSyncAlertTitle">Cảnh báo lưu nền</span>
+          </span>
+          <button id="btnDismissAllBgAlerts" type="button" class="text-[10px] font-semibold bg-white/20 hover:bg-white/30 px-2 py-0.5 rounded-lg transition">Đóng tất cả</button>
+        </div>
+        <div id="bgSyncAlertList" class="space-y-1.5"></div>
+      </div>
+    </div>
 
     <!-- Stepper -->
     <div id="flowStepper" class="bg-blue-50/95 border-b border-blue-100 px-4 py-2 flex items-center justify-between text-[11px] sticky top-[58px] z-10">
@@ -1000,6 +1021,7 @@
       state.categories = [];
       state.dayGroups = {};
       resetDayGroupDraft_();
+      resetBgSaveQueue_();
       state.selectedProduct = null;
       state.lastSelectedCategory = '';
       state.calSelectedIso = null;
@@ -1366,6 +1388,10 @@
         handleForceLogout();
         return;
       }
+      if (forceReload && hasPendingBgSaves_()) {
+        showToast('Đang hoàn tất lưu nền lên Google Sheets, vui lòng chờ 1–2 giây...', false, 2400);
+        return;
+      }
       const reqEpoch = state.authEpoch;
       const expectedUserId = state.user ? state.user.userId : '';
       const cachedMaster = !forceReload ? getSharedMasterCache_() : null;
@@ -1562,7 +1588,7 @@
     function scheduleBackgroundCalendarSync() {
       if (bgCalSyncTimer) clearTimeout(bgCalSyncTimer);
       bgCalSyncTimer = setTimeout(() => {
-        if (state.isSubmitting) {
+        if (state.isSubmitting || hasPendingBgSaves_()) {
           scheduleBackgroundCalendarSync();
           return;
         }
@@ -1684,57 +1710,465 @@
         returnDays: rawReturn
       };
 
-      const reqEpoch = state.authEpoch;
-      setFormSavingState(true);
+      if (state.user && state.user.userId) {
+        payload.userIdHint = state.user.userId;
+      }
 
-      // Chờ Google Sheets xác nhận ghi dòng thành công mới cập nhật lịch sử & đóng form
+      enqueueOptimisticSave_({
+        payload: payload,
+        productSnap: productSnap,
+        chosenCat: chosenCat,
+        hsdIso: hsdIso,
+        hsdDisplay: hsdDisplay,
+        retIso: retIso,
+        retDisplay: retDisplay,
+        hasReturn: hasReturn,
+        parsedReturn: parsedReturn
+      });
+
+      state.selectedProduct = null;
+      state.scanStep = 'barcode';
+      el.barcodeInput.value = '';
+      el.btnClearBarcode.classList.add('hidden');
+      renderNavigation();
+      showToast(`Đã thêm "${payload.name}" — đang lưu nền...`, false, 1800);
+    });
+
+    // ==================== HÀNG ĐỢI LƯU NỀN TỨC THÌ (PHƯƠNG ÁN 3) ====================
+    const bgSaveQueue = {
+      pending: [],
+      inFlight: [],
+      alerts: [],
+      doneBannerTimer: null,
+      showDoneBanner: false
+    };
+
+    function hasPendingBgSaves_() {
+      return bgSaveQueue.pending.length > 0 || bgSaveQueue.inFlight.length > 0;
+    }
+
+    function resetBgSaveQueue_() {
+      bgSaveQueue.pending = [];
+      bgSaveQueue.inFlight = [];
+      bgSaveQueue.alerts = [];
+      bgSaveQueue.showDoneBanner = false;
+      if (bgSaveQueue.doneBannerTimer) {
+        clearTimeout(bgSaveQueue.doneBannerTimer);
+        bgSaveQueue.doneBannerTimer = null;
+      }
+      renderBgSyncUI_();
+    }
+
+    function triggerAlertVibration_() {
+      try {
+        if (navigator && typeof navigator.vibrate === 'function') {
+          navigator.vibrate([120, 60, 140]);
+        }
+      } catch (_) {}
+    }
+
+    function insertOptimisticItem_(job) {
+      const { tempId, payload, chosenCat, hsdIso, hsdDisplay, retIso, retDisplay, hasReturn, parsedReturn } = job;
+      const tempRecord = {
+        id: tempId,
+        barcode: payload.barcode,
+        name: payload.name,
+        category: chosenCat,
+        hsdDisplay: hsdDisplay,
+        returnDays: hasReturn ? parsedReturn : null,
+        retDisplay: retDisplay,
+        createdAt: 'Đang lưu...',
+        isReturnable: hasReturn,
+        targetSheet: hasReturn ? 'Xuất trả' : 'Ko Xuất trả',
+        greenStatus: '',
+        redStatus: '',
+        rawStatusText: '',
+        _pendingSync: true
+      };
+
+      const tempEvents = [];
+      if (hasReturn) {
+        tempEvents.push({
+          eventId: tempId + '__green',
+          recordId: tempId,
+          barcode: payload.barcode,
+          name: payload.name,
+          category: chosenCat,
+          type: 'green',
+          dateIso: retIso,
+          dateDisplay: retDisplay,
+          hsdIso: hsdIso,
+          hsdDisplay: hsdDisplay,
+          hsdShort: hsdDisplay.slice(0, 5),
+          retDisplay: retDisplay,
+          returnDays: parsedReturn,
+          note: '',
+          status: '',
+          _pendingSync: true
+        });
+      }
+      tempEvents.push({
+        eventId: tempId + '__red',
+        recordId: tempId,
+        barcode: payload.barcode,
+        name: payload.name,
+        category: chosenCat,
+        type: 'red',
+        dateIso: hsdIso,
+        dateDisplay: hsdDisplay,
+        hsdIso: hsdIso,
+        hsdDisplay: hsdDisplay,
+        hsdShort: hsdDisplay.slice(0, 5),
+        retDisplay: retDisplay,
+        returnDays: hasReturn ? parsedReturn : 0,
+        note: '',
+        status: '',
+        _pendingSync: true
+      });
+
+      state.history.unshift(tempRecord);
+      tempEvents.forEach(ev => state.calendarEvents.push(ev));
+
+      const prod = state.products.find(p => p.barcode === payload.barcode);
+      if (prod) {
+        prod.category = chosenCat;
+        prod.latestHsd = hsdDisplay;
+        prod.returnDays = hasReturn ? parsedReturn : null;
+      }
+    }
+
+    function rollbackOptimisticItem_(tempId) {
+      state.history = state.history.filter(x => x.id !== tempId);
+      state.calendarEvents = state.calendarEvents.filter(x => x.recordId !== tempId);
+    }
+
+    function commitOptimisticItem_(tempId, res) {
+      const recIdx = state.history.findIndex(x => x.id === tempId);
+      if (recIdx >= 0) {
+        state.history[recIdx] = res.record;
+      } else {
+        state.history.unshift(res.record);
+      }
+      state.calendarEvents = state.calendarEvents.filter(x => x.recordId !== tempId);
+      (res.calendarEvents || []).forEach(ev => state.calendarEvents.push(ev));
+    }
+
+    function enqueueOptimisticSave_(jobData) {
+      const tempId = 'TEMP_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+      const job = Object.assign({}, jobData, {
+        tempId: tempId,
+        reqEpoch: state.authEpoch,
+        retryCount: 0
+      });
+      insertOptimisticItem_(job);
+      bgSaveQueue.pending.push(job);
+      bgSaveQueue.showDoneBanner = false;
+      if (bgSaveQueue.doneBannerTimer) {
+        clearTimeout(bgSaveQueue.doneBannerTimer);
+        bgSaveQueue.doneBannerTimer = null;
+      }
+      renderBgSyncUI_();
+      processBgSaveQueue_();
+    }
+
+    function pushBgSyncAlert_(type, job, message) {
+      const alertId = 'alert_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+      bgSaveQueue.alerts.unshift({
+        id: alertId,
+        type: type, // 'rejected' | 'network'
+        job: job,
+        message: message
+      });
+      triggerAlertVibration_();
+      renderBgSyncUI_();
+    }
+
+    function renderBgSyncUI_() {
+      const wrap = document.getElementById('bgSyncBarWrap');
+      const statusBar = document.getElementById('bgSyncStatusBar');
+      const statusIcon = document.getElementById('bgSyncStatusIcon');
+      const statusText = document.getElementById('bgSyncStatusText');
+      const queueCount = document.getElementById('bgSyncQueueCount');
+      const alertPanel = document.getElementById('bgSyncAlertPanel');
+      const alertTitle = document.getElementById('bgSyncAlertTitle');
+      const alertList = document.getElementById('bgSyncAlertList');
+      if (!wrap || !statusBar || !alertPanel) return;
+
+      const totalActive = bgSaveQueue.pending.length + bgSaveQueue.inFlight.length;
+      const hasAlerts = bgSaveQueue.alerts.length > 0;
+      const showStatus = totalActive > 0 || bgSaveQueue.showDoneBanner;
+
+      wrap.classList.toggle('hidden', !showStatus && !hasAlerts);
+
+      if (totalActive > 0) {
+        statusBar.className = 'px-3.5 py-1.5 text-[11px] font-semibold flex items-center justify-between gap-2 border-b bg-blue-600 text-white border-blue-700 transition';
+        if (statusIcon) statusIcon.innerHTML = '<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i>';
+        if (statusText) statusText.textContent = 'Đang đồng bộ nền lên Google Sheets...';
+        if (queueCount) {
+          queueCount.className = 'shrink-0 font-mono text-[10px] px-2 py-0.5 rounded-full bg-white/20 text-white';
+          queueCount.textContent = `${totalActive} mã`;
+        }
+        statusBar.classList.remove('hidden');
+      } else if (bgSaveQueue.showDoneBanner) {
+        statusBar.className = 'px-3.5 py-1.5 text-[11px] font-semibold flex items-center justify-between gap-2 border-b bg-emerald-600 text-white border-emerald-700 transition';
+        if (statusIcon) statusIcon.innerHTML = '<i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i>';
+        if (statusText) statusText.textContent = 'Đã đồng bộ xong toàn bộ lên Google Sheets';
+        if (queueCount) {
+          queueCount.className = 'hidden';
+          queueCount.textContent = '';
+        }
+        statusBar.classList.remove('hidden');
+      } else {
+        statusBar.classList.add('hidden');
+      }
+
+      if (hasAlerts) {
+        alertPanel.classList.remove('hidden');
+        if (alertTitle) alertTitle.textContent = `Có ${bgSaveQueue.alerts.length} sản phẩm chưa lưu được (đã tự gỡ)`;
+        if (alertList) {
+          alertList.innerHTML = bgSaveQueue.alerts.map(a => {
+            const j = a.job;
+            const isNet = a.type === 'network';
+            return `
+              <div class="bg-white/95 text-rose-950 rounded-xl p-2.5 text-[11px] space-y-1.5 shadow-sm">
+                <div class="font-bold text-rose-800 leading-snug">${escapeHtml(j.payload.name)} <span class="font-mono font-normal text-rose-600">(HSD: ${escapeHtml(j.hsdDisplay)})</span></div>
+                <div class="text-rose-700 leading-snug">${escapeHtml(a.message)}</div>
+                <div class="flex items-center gap-1.5 pt-0.5">
+                  ${isNet ? `
+                    <button data-retry-alert="${escapeHtml(a.id)}" type="button" class="btn-bg-alert-retry px-2.5 py-1 rounded-lg bg-[#1a73e8] text-white text-[10px] font-bold">Thử lưu lại</button>
+                  ` : `
+                    <button data-edit-alert="${escapeHtml(a.id)}" type="button" class="btn-bg-alert-edit px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold">Mở lại để sửa</button>
+                  `}
+                  <button data-dismiss-alert="${escapeHtml(a.id)}" type="button" class="btn-bg-alert-dismiss px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[10px] font-semibold">Đã hiểu</button>
+                </div>
+              </div>
+            `;
+          }).join('');
+
+          alertList.querySelectorAll('.btn-bg-alert-dismiss').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const id = btn.dataset.dismissAlert;
+              bgSaveQueue.alerts = bgSaveQueue.alerts.filter(x => x.id !== id);
+              renderBgSyncUI_();
+            });
+          });
+
+          alertList.querySelectorAll('.btn-bg-alert-retry').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const id = btn.dataset.retryAlert;
+              const target = bgSaveQueue.alerts.find(x => x.id === id);
+              bgSaveQueue.alerts = bgSaveQueue.alerts.filter(x => x.id !== id);
+              if (target && target.job) {
+                enqueueOptimisticSave_({
+                  payload: target.job.payload,
+                  productSnap: target.job.productSnap,
+                  chosenCat: target.job.chosenCat,
+                  hsdIso: target.job.hsdIso,
+                  hsdDisplay: target.job.hsdDisplay,
+                  retIso: target.job.retIso,
+                  retDisplay: target.job.retDisplay,
+                  hasReturn: target.job.hasReturn,
+                  parsedReturn: target.job.parsedReturn
+                });
+                renderNavigation();
+              } else {
+                renderBgSyncUI_();
+              }
+            });
+          });
+
+          alertList.querySelectorAll('.btn-bg-alert-edit').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const id = btn.dataset.editAlert;
+              const target = bgSaveQueue.alerts.find(x => x.id === id);
+              bgSaveQueue.alerts = bgSaveQueue.alerts.filter(x => x.id !== id);
+              renderBgSyncUI_();
+              if (target && target.job) {
+                openFormForProduct(
+                  target.job.productSnap,
+                  {
+                    hsdDisplay: target.job.hsdDisplay,
+                    returnDays: target.job.payload.returnDays,
+                    category: target.job.chosenCat
+                  },
+                  target.message
+                );
+              }
+            });
+          });
+        }
+      } else {
+        alertPanel.classList.add('hidden');
+      }
+
+      if (window.lucide) lucide.createIcons({ nodes: [wrap] });
+    }
+
+    function finishBgBatchAndContinue_(hadSuccess) {
+      if (bgSaveQueue.pending.length > 0) {
+        processBgSaveQueue_();
+        return;
+      }
+      if (hadSuccess) {
+        bgSaveQueue.showDoneBanner = true;
+        renderBgSyncUI_();
+        if (bgSaveQueue.doneBannerTimer) clearTimeout(bgSaveQueue.doneBannerTimer);
+        bgSaveQueue.doneBannerTimer = setTimeout(() => {
+          bgSaveQueue.showDoneBanner = false;
+          renderBgSyncUI_();
+        }, 2200);
+      } else {
+        renderBgSyncUI_();
+      }
+    }
+
+    function sendSingleFallbackJobs_(token, batch, idx, hadSuccessSoFar) {
+      if (idx >= batch.length) {
+        bgSaveQueue.inFlight = [];
+        renderNavigation();
+        finishBgBatchAndContinue_(hadSuccessSoFar);
+        return;
+      }
+      const job = batch[idx];
       google.script.run
         .withSuccessHandler((res) => {
-          setFormSavingState(false);
-          if (reqEpoch !== state.authEpoch) return;
-          if (!res || !res.ok || !res.record) {
-            const rejectMsg = (res && res.message) || 'Không thể lưu bản ghi lên Google Sheets (dữ liệu trùng).';
-            el.formErrorText.textContent = rejectMsg;
-            el.formErrorAlert.classList.remove('hidden');
-            showToast(rejectMsg, true, 4800);
+          if (job.reqEpoch !== state.authEpoch) {
+            bgSaveQueue.inFlight = [];
             return;
           }
+          let okNow = hadSuccessSoFar;
+          if (res && res.ok && res.record) {
+            commitOptimisticItem_(job.tempId, res);
+            okNow = true;
+            savesSinceCalSync++;
+          } else {
+            rollbackOptimisticItem_(job.tempId);
+            const msg = (res && res.message) || 'Sản phẩm bị trùng hoặc không hợp lệ trên Google Sheets.';
+            pushBgSyncAlert_('rejected', job, msg);
+            showToast(`Đã hủy lưu "${job.payload.name}": ${msg}`, true, 4800);
+          }
+          sendSingleFallbackJobs_(token, batch, idx + 1, okNow);
+        })
+        .withFailureHandler((err) => {
+          if (job.reqEpoch !== state.authEpoch) {
+            bgSaveQueue.inFlight = [];
+            return;
+          }
+          rollbackOptimisticItem_(job.tempId);
+          const errMsg = 'Lỗi kết nối Google Sheets: ' + ((err && err.message) || err);
+          pushBgSyncAlert_('network', job, errMsg);
+          sendSingleFallbackJobs_(token, batch, idx + 1, hadSuccessSoFar);
+        })
+        .saveHsdRecord(token, job.payload);
+    }
 
-          state.history.unshift(res.record);
-          (res.calendarEvents || []).forEach(ev => state.calendarEvents.push(ev));
+    function processBgSaveQueue_() {
+      if (bgSaveQueue.inFlight.length > 0 || bgSaveQueue.pending.length === 0) {
+        renderBgSyncUI_();
+        return;
+      }
+      const token = getAuthToken();
+      if (!token) {
+        bgSaveQueue.pending = [];
+        renderBgSyncUI_();
+        return;
+      }
 
-          const prod = state.products.find(p => p.barcode === payload.barcode);
-          if (prod) {
-            prod.category = chosenCat;
-            prod.latestHsd = hsdDisplay;
-            prod.returnDays = hasReturn ? parsedReturn : null;
+      const batch = bgSaveQueue.pending.splice(0, 15);
+      const batchEpoch = state.authEpoch;
+      bgSaveQueue.inFlight = batch;
+      renderBgSyncUI_();
+
+      const payloads = batch.map(j => j.payload);
+
+      google.script.run
+        .withSuccessHandler((batchRes) => {
+          if (batchEpoch !== state.authEpoch) {
+            bgSaveQueue.inFlight = [];
+            return;
+          }
+          bgSaveQueue.inFlight = [];
+          const results = (batchRes && Array.isArray(batchRes.results)) ? batchRes.results : [];
+          let successCount = 0;
+
+          for (let i = 0; i < batch.length; i++) {
+            const job = batch[i];
+            const res = results[i];
+            if (res && res.ok && res.record) {
+              commitOptimisticItem_(job.tempId, res);
+              successCount++;
+              savesSinceCalSync++;
+            } else {
+              rollbackOptimisticItem_(job.tempId);
+              const rejectMsg = (res && res.message) || 'Sản phẩm bị trùng hoặc không hợp lệ trên Google Sheets.';
+              pushBgSyncAlert_('rejected', job, rejectMsg);
+              showToast(`Đã hủy lưu "${job.payload.name}": ${rejectMsg}`, true, 4800);
+            }
           }
 
-          state.selectedProduct = null;
-          state.scanStep = 'barcode';
-          el.barcodeInput.value = '';
-          el.btnClearBarcode.classList.add('hidden');
-          renderNavigation();
-          showToast(`Đã lưu "${payload.name}" vào Google Sheets!`);
-
-          savesSinceCalSync++;
           if (savesSinceCalSync >= 3) {
             savesSinceCalSync = 0;
             scheduleBackgroundCalendarSync();
           }
+
+          // Chỉ re-render lịch/lịch sử nhẹ nhàng mà không làm mất focus ô đang nhập
+          if (state.activeTab !== 'scan' || state.scanStep !== 'form') {
+            renderNavigation();
+          } else {
+            updateNotificationIndicators();
+            if (state.history.length > 0) {
+              el.historyTabBadge.textContent = String(state.history.length);
+              el.historyTabBadge.classList.remove('hidden');
+            } else {
+              el.historyTabBadge.classList.add('hidden');
+            }
+          }
+          finishBgBatchAndContinue_(successCount > 0);
         })
         .withFailureHandler((err) => {
-          setFormSavingState(false);
-          if (reqEpoch !== state.authEpoch) return;
-          const errMsg = 'Lỗi ghi Google Sheets: ' + (err && err.message ? err.message : err);
-          el.formErrorText.textContent = errMsg;
-          el.formErrorAlert.classList.remove('hidden');
-          showToast(errMsg, true, 4800);
+          if (batchEpoch !== state.authEpoch) {
+            bgSaveQueue.inFlight = [];
+            return;
+          }
+          const rawErr = (err && err.message) ? err.message : String(err || '');
+          // Nếu server chưa kịp deploy hàm saveHsdRecordsBatch thì tự động lùi về saveHsdRecord
+          if (rawErr.indexOf('saveHsdRecordsBatch') !== -1) {
+            sendSingleFallbackJobs_(token, batch, 0, false);
+            return;
+          }
+
+          bgSaveQueue.inFlight = [];
+          const retryable = batch.filter(j => (j.retryCount || 0) < 1);
+          const exhausted = batch.filter(j => (j.retryCount || 0) >= 1);
+
+          if (exhausted.length > 0) {
+            exhausted.forEach(job => {
+              rollbackOptimisticItem_(job.tempId);
+              pushBgSyncAlert_('network', job, 'Mất kết nối hoặc máy chủ bận: ' + rawErr);
+            });
+            showToast(`Lỗi mạng: ${exhausted.length} sản phẩm chưa lưu được — bấm "Thử lưu lại" ở thanh đỏ phía trên.`, true, 5000);
+            renderNavigation();
+          }
+
+          if (retryable.length > 0) {
+            retryable.forEach(j => { j.retryCount = (j.retryCount || 0) + 1; });
+            bgSaveQueue.pending = retryable.concat(bgSaveQueue.pending);
+            renderBgSyncUI_();
+            setTimeout(() => {
+              if (batchEpoch === state.authEpoch) processBgSaveQueue_();
+            }, 1500);
+          } else {
+            finishBgBatchAndContinue_(false);
+          }
         })
-        .saveHsdRecord(getAuthToken(), payload);
-    });
+        .saveHsdRecordsBatch(token, payloads);
+    }
 
     function toggleIndependentStatus(recordId, eventType, clickedStatus) {
+      if (String(recordId || '').indexOf('TEMP_') === 0) {
+        showToast('Sản phẩm đang lưu nền lên Google Sheets, vui lòng chờ 1 giây...', false, 1800);
+        return;
+      }
       const targetEv = state.calendarEvents.find(x => x.recordId === recordId && x.type === eventType);
       const prevStatus = targetEv ? (targetEv.status || '') : '';
       const nextStatus = (prevStatus === clickedStatus) ? '' : clickedStatus;
@@ -1800,6 +2234,10 @@
     }
 
     function deleteRecord(recordId, triggerBtn) {
+      if (String(recordId || '').indexOf('TEMP_') === 0) {
+        showToast('Sản phẩm đang lưu nền lên Google Sheets, vui lòng chờ 1 giây...', false, 1800);
+        return;
+      }
       const rec = state.history.find(x => x.id === recordId);
       const label = rec ? `"${rec.name}" (HSD: ${rec.hsdDisplay})` : 'bản ghi này';
       if (!window.confirm(`Bạn có chắc chắn muốn xóa ${label}?`)) return;
@@ -2394,6 +2832,7 @@
             <span class="text-[10px] font-bold ${isRed ? 'bg-rose-600' : 'bg-emerald-600'} text-white px-1.5 py-0.5 rounded">
               ${isRed ? 'BÁO DATE' : 'BÁO MAIL'}
             </span>
+            ${ev._pendingSync ? `<span class="ml-1 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded animate-pulse">Đang lưu...</span>` : ''}
             <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBao ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
             <div class="text-[11px] text-slate-600">HSD: ${escapeHtml(ev.hsdDisplay)} ${ev.category ? '• ' + escapeHtml(ev.category) : ''}</div>
           </div>
@@ -2731,6 +3170,7 @@
                 ${r.isReturnable ? 'Xuất trả: ' + escapeHtml(r.retDisplay) : 'Báo date'}
               </span>
               ${r.category ? `<span class="text-[10px] font-semibold bg-blue-50 text-[#1a73e8] border border-blue-200 px-1.5 py-0.5 rounded">${escapeHtml(r.category)}</span>` : ''}
+              ${r._pendingSync ? `<span class="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded animate-pulse">Đang lưu...</span>` : ''}
             </div>
             <h3 class="text-xs font-bold text-slate-900 mt-1">${escapeHtml(r.name)}</h3>
             <p class="text-[11px] font-mono text-slate-500">Mã: ${escapeHtml(r.barcode)} • HSD: ${escapeHtml(r.hsdDisplay)}</p>
@@ -3212,7 +3652,25 @@
         })
         .changeUserPassword(getAuthToken(), oldP, newP);
     });
+    document.getElementById('btnDismissAllBgAlerts')?.addEventListener('click', () => {
+      bgSaveQueue.alerts = [];
+      renderBgSyncUI_();
+    });
+
+    window.addEventListener('beforeunload', (e) => {
+      if (hasPendingBgSaves_()) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+
     document.getElementById('btnLogout').addEventListener('click', () => {
+      if (hasPendingBgSaves_()) {
+        const cnt = bgSaveQueue.pending.length + bgSaveQueue.inFlight.length;
+        if (!window.confirm(`Vẫn còn ${cnt} sản phẩm đang lưu nền lên Google Sheets. Bạn chắc chắn muốn đăng xuất ngay?`)) {
+          return;
+        }
+      }
       const token = getAuthToken();
       document.getElementById('userAccountModal').classList.add('hidden');
       google.script.run.logoutUser(token);
