@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v27)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v28)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -67,6 +67,31 @@
       border-color: #1a73e8 !important;
       background-color: rgba(219, 234, 254, 0.65) !important;
       box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.28);
+    }
+    .drop-indicator-line {
+      height: 3px;
+      border-radius: 9999px;
+      background: #1a73e8;
+      margin: 2px 4px;
+      position: relative;
+      pointer-events: none;
+      box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.22);
+    }
+    .drop-indicator-line::before,
+    .drop-indicator-line::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 7px;
+      height: 7px;
+      border-radius: 9999px;
+      background: #1a73e8;
+    }
+    .drop-indicator-line::before { left: -2px; }
+    .drop-indicator-line::after { right: -2px; }
+    .day-item-sort-active {
+      box-shadow: 0 0 0 2px #1a73e8;
     }
   </style>
 </head>
@@ -2679,12 +2704,16 @@
       }
     }
 
-    // ==================== NHÓM SẢN PHẨM THEO NGÀY & TỰ ĐỘNG LƯU ====================
+    // ==================== NHÓM SẢN PHẨM & SẮP XẾP THEO NGÀY (TỰ ĐỘNG LƯU) ====================
+    const UNGROUPED_ORDER_ID = '__ungrouped_order__';
+
     const dayGroupDraft = {
       iso: null,
       items: [],
       groups: [],
+      ungroupedOrder: [],
       editingGroupId: null,
+      activeSortKey: null,
       syncState: 'idle' // 'idle' | 'saving' | 'saved' | 'error'
     };
 
@@ -2698,7 +2727,9 @@
       dayGroupDraft.iso = null;
       dayGroupDraft.items = [];
       dayGroupDraft.groups = [];
+      dayGroupDraft.ungroupedOrder = [];
       dayGroupDraft.editingGroupId = null;
+      dayGroupDraft.activeSortKey = null;
       dayGroupDraft.syncState = 'idle';
     }
 
@@ -2715,6 +2746,73 @@
       }));
     }
 
+    function splitStoredDayGroups_(rawList) {
+      const groups = [];
+      let ungroupedOrder = [];
+      (Array.isArray(rawList) ? rawList : []).forEach((g, idx) => {
+        if (!g || typeof g !== 'object') return;
+        const id = String(g.id || `grp_${idx + 1}_${Date.now()}`);
+        const keys = Array.isArray(g.itemKeys) ? g.itemKeys.map(k => String(k || '').trim()).filter(Boolean) : [];
+        if (id === UNGROUPED_ORDER_ID) {
+          ungroupedOrder = keys;
+        } else {
+          groups.push({
+            id: id,
+            name: String(g.name || `Nhóm ${groups.length + 1}`),
+            itemKeys: keys
+          });
+        }
+      });
+      return { groups: groups, ungroupedOrder: ungroupedOrder };
+    }
+
+    function serializeDayGroupsForSave_(groupsList, ungroupedOrder) {
+      const out = cloneDayGroups_(groupsList);
+      const assigned = new Set();
+      out.forEach(g => (g.itemKeys || []).forEach(k => assigned.add(k)));
+      const cleanUngrouped = [];
+      const seenU = new Set();
+      (Array.isArray(ungroupedOrder) ? ungroupedOrder : []).forEach(k => {
+        const key = String(k || '').trim();
+        if (key && !assigned.has(key) && !seenU.has(key)) {
+          seenU.add(key);
+          cleanUngrouped.push(key);
+        }
+      });
+      if (cleanUngrouped.length > 0) {
+        out.push({
+          id: UNGROUPED_ORDER_ID,
+          name: UNGROUPED_ORDER_ID,
+          itemKeys: cleanUngrouped
+        });
+      }
+      return out;
+    }
+
+    function getVisibleOrderedUngroupedItems_(dedupedItems, assignedKeys) {
+      const rawUngrouped = (dedupedItems || []).filter(ev => !assignedKeys.has(getDayItemGroupKey_(ev)));
+      const order = dayGroupDraft.ungroupedOrder || [];
+      if (order.length === 0) return rawUngrouped;
+      const byKey = {};
+      rawUngrouped.forEach(ev => { byKey[getDayItemGroupKey_(ev)] = ev; });
+      const ordered = [];
+      const added = new Set();
+      order.forEach(k => {
+        if (byKey[k] && !added.has(k)) {
+          added.add(k);
+          ordered.push(byKey[k]);
+        }
+      });
+      rawUngrouped.forEach(ev => {
+        const k = getDayItemGroupKey_(ev);
+        if (!added.has(k)) {
+          added.add(k);
+          ordered.push(ev);
+        }
+      });
+      return ordered;
+    }
+
     function updateDayGroupToolbarUI_() {
       const badge = document.getElementById('dayGroupSyncBadge');
       const iconWrap = document.getElementById('dayGroupSyncIconWrap');
@@ -2724,7 +2822,7 @@
       const iso = dayGroupDraft.iso;
       const isSaving = Boolean(iso && (dayGroupAutoSave.inFlight[iso] || dayGroupAutoSave.timers[iso])) || dayGroupDraft.syncState === 'saving';
       const isError = dayGroupDraft.syncState === 'error' && !isSaving;
-      const shouldShow = isSaving || isError || dayGroupDraft.syncState === 'saved' || dayGroupDraft.groups.length > 0;
+      const shouldShow = isSaving || isError || dayGroupDraft.syncState === 'saved' || dayGroupDraft.groups.length > 0 || dayGroupDraft.ungroupedOrder.length > 0;
 
       badge.classList.toggle('hidden', !shouldShow);
       if (!shouldShow) return;
@@ -2745,11 +2843,11 @@
       if (window.lucide && iconWrap) lucide.createIcons({ nodes: [iconWrap] });
     }
 
-    function syncDayGroupsStateLocal_(iso, groupsList) {
-      const cloned = cloneDayGroups_(groupsList);
-      if (cloned.length > 0) state.dayGroups[iso] = cloned;
+    function syncDayGroupsStateLocal_(iso, groupsList, ungroupedOrder) {
+      const serialized = serializeDayGroupsForSave_(groupsList, ungroupedOrder !== undefined ? ungroupedOrder : dayGroupDraft.ungroupedOrder);
+      if (serialized.length > 0) state.dayGroups[iso] = serialized;
       else delete state.dayGroups[iso];
-      return cloned;
+      return serialized;
     }
 
     function flushAutoSaveDayGroups_(iso) {
@@ -2785,7 +2883,7 @@
               dayGroupDraft.syncState = 'error';
               updateDayGroupToolbarUI_();
             }
-            showToast((res && res.message) || 'Không thể tự lưu nhóm sản phẩm.', true);
+            showToast((res && res.message) || 'Không thể tự lưu thứ tự & nhóm sản phẩm.', true);
             return;
           }
 
@@ -2811,14 +2909,14 @@
             dayGroupDraft.syncState = 'error';
             updateDayGroupToolbarUI_();
           }
-          showToast('Lỗi tự lưu nhóm: ' + ((err && err.message) || err), true);
+          showToast('Lỗi tự lưu: ' + ((err && err.message) || err), true);
         })
         .saveDayProductGroups(token, iso, snapshot);
     }
 
     function scheduleAutoSaveDayGroups_(iso, immediate = false) {
       if (!iso) return;
-      syncDayGroupsStateLocal_(iso, dayGroupDraft.groups);
+      syncDayGroupsStateLocal_(iso, dayGroupDraft.groups, dayGroupDraft.ungroupedOrder);
       if (dayGroupDraft.iso === iso) {
         dayGroupDraft.syncState = 'saving';
         updateDayGroupToolbarUI_();
@@ -2847,6 +2945,7 @@
         itemKeys: []
       });
       dayGroupDraft.editingGroupId = newId;
+      dayGroupDraft.activeSortKey = null;
       renderCalDayModalContent_();
       scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
       setTimeout(() => {
@@ -2859,7 +2958,7 @@
       const grp = dayGroupDraft.groups.find(g => g.id === groupId);
       let changed = false;
       if (grp) {
-        const clean = String(rawName || '').replace(/[\u00A0\s]+/g, ' ').trim();
+        const clean = String(rawName || '').replace(/[ \s]+/g, ' ').trim();
         if (clean && clean !== grp.name) {
           grp.name = clean;
           changed = true;
@@ -2877,29 +2976,74 @@
       if (idx === -1) return;
       dayGroupDraft.groups.splice(idx, 1);
       if (dayGroupDraft.editingGroupId === groupId) dayGroupDraft.editingGroupId = null;
+      dayGroupDraft.activeSortKey = null;
       renderCalDayModalContent_();
       if (dayGroupDraft.iso) {
         scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
       }
     }
 
-    function moveItemToDayGroup_(itemKey, targetGroupId) {
+    function arraysEqual_(a, b) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+      }
+      return true;
+    }
+
+    function moveItemToPosition_(itemKey, targetGroupId, insertBeforeKey = null) {
       if (!itemKey) return false;
+      const destId = targetGroupId || '__ungrouped__';
       let prevGroupId = '__ungrouped__';
       dayGroupDraft.groups.forEach(g => {
-        if (g.itemKeys.includes(itemKey)) prevGroupId = g.id;
+        if ((g.itemKeys || []).includes(itemKey)) prevGroupId = g.id;
       });
-      if (prevGroupId === targetGroupId) return false;
 
-      dayGroupDraft.groups.forEach(g => {
-        g.itemKeys = g.itemKeys.filter(k => k !== itemKey);
-      });
-      if (targetGroupId && targetGroupId !== '__ungrouped__') {
-        const target = dayGroupDraft.groups.find(g => g.id === targetGroupId);
-        if (target && !target.itemKeys.includes(itemKey)) {
-          target.itemKeys.push(itemKey);
+      if (destId !== '__ungrouped__') {
+        const target = dayGroupDraft.groups.find(g => g.id === destId);
+        if (!target) return false;
+
+        if (prevGroupId === destId) {
+          const oldKeys = (target.itemKeys || []).slice();
+          const nextKeys = oldKeys.filter(k => k !== itemKey);
+          const beforeIdx = insertBeforeKey ? nextKeys.indexOf(insertBeforeKey) : -1;
+          if (beforeIdx >= 0) nextKeys.splice(beforeIdx, 0, itemKey);
+          else nextKeys.push(itemKey);
+          if (arraysEqual_(oldKeys, nextKeys)) return false;
+          target.itemKeys = nextKeys;
+        } else {
+          dayGroupDraft.groups.forEach(g => {
+            g.itemKeys = (g.itemKeys || []).filter(k => k !== itemKey);
+          });
+          dayGroupDraft.ungroupedOrder = (dayGroupDraft.ungroupedOrder || []).filter(k => k !== itemKey);
+          const nextKeys = (target.itemKeys || []).filter(k => k !== itemKey);
+          const beforeIdx = insertBeforeKey ? nextKeys.indexOf(insertBeforeKey) : -1;
+          if (beforeIdx >= 0) nextKeys.splice(beforeIdx, 0, itemKey);
+          else nextKeys.push(itemKey);
+          target.itemKeys = nextKeys;
         }
+      } else {
+        const assignedBefore = new Set();
+        dayGroupDraft.groups.forEach(g => (g.itemKeys || []).forEach(k => assignedBefore.add(k)));
+        const currentVisibleKeys = getVisibleOrderedUngroupedItems_(dayGroupDraft.items, assignedBefore).map(getDayItemGroupKey_);
+        const visibleSet = new Set(currentVisibleKeys);
+        const hiddenKeys = (dayGroupDraft.ungroupedOrder || []).filter(k => k !== itemKey && !visibleSet.has(k) && !assignedBefore.has(k));
+
+        const nextVisible = currentVisibleKeys.filter(k => k !== itemKey);
+        const beforeIdx = insertBeforeKey ? nextVisible.indexOf(insertBeforeKey) : -1;
+        if (beforeIdx >= 0) nextVisible.splice(beforeIdx, 0, itemKey);
+        else nextVisible.push(itemKey);
+
+        if (prevGroupId === '__ungrouped__' && arraysEqual_(currentVisibleKeys, nextVisible)) {
+          return false;
+        }
+
+        dayGroupDraft.groups.forEach(g => {
+          g.itemKeys = (g.itemKeys || []).filter(k => k !== itemKey);
+        });
+        dayGroupDraft.ungroupedOrder = nextVisible.concat(hiddenKeys);
       }
+
       renderCalDayModalContent_();
       if (dayGroupDraft.iso) {
         scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
@@ -2907,57 +3051,152 @@
       return true;
     }
 
-    function renderDayProductCardHtml_(ev, showDragHandle) {
+    function moveItemToDayGroup_(itemKey, targetGroupId) {
+      return moveItemToPosition_(itemKey, targetGroupId, null);
+    }
+
+    function stepItemOrder_(itemKey, direction) {
+      if (!itemKey || !direction) return false;
+      const dedupedItems = dayGroupDraft.items || [];
+      const itemByKey = {};
+      dedupedItems.forEach(ev => { itemByKey[getDayItemGroupKey_(ev)] = ev; });
+
+      const assignedKeys = new Set();
+      let containerId = '__ungrouped__';
+      let visibleKeys = [];
+
+      dayGroupDraft.groups.forEach(grp => {
+        const grpKeys = [];
+        (grp.itemKeys || []).forEach(k => {
+          if (itemByKey[k] && !assignedKeys.has(k)) {
+            assignedKeys.add(k);
+            grpKeys.push(k);
+          }
+        });
+        if (grpKeys.includes(itemKey)) {
+          containerId = grp.id;
+          visibleKeys = grpKeys;
+        }
+      });
+
+      if (containerId === '__ungrouped__') {
+        visibleKeys = getVisibleOrderedUngroupedItems_(dedupedItems, assignedKeys).map(getDayItemGroupKey_);
+      }
+
+      const idx = visibleKeys.indexOf(itemKey);
+      if (idx === -1) return false;
+      const targetIdx = idx + direction;
+      if (targetIdx < 0 || targetIdx >= visibleKeys.length) return false;
+
+      const insertBeforeKey = direction < 0
+        ? visibleKeys[idx - 1]
+        : (idx + 2 < visibleKeys.length ? visibleKeys[idx + 2] : null);
+
+      dayGroupDraft.activeSortKey = itemKey;
+      return moveItemToPosition_(itemKey, containerId, insertBeforeKey);
+    }
+
+    function renderDayProductCardHtml_(ev, showDragHandle, meta = null) {
       const isRed = ev.type === 'red';
       const isBao = ev.status === 'bao_date';
       const isHet = ev.status === 'het';
       const itemKey = getDayItemGroupKey_(ev);
+      const isSortActive = showDragHandle && dayGroupDraft.activeSortKey === itemKey;
+      const idx = meta && typeof meta.index === 'number' ? meta.index : 0;
+      const total = meta && typeof meta.total === 'number' ? meta.total : 1;
+      const containerId = meta && meta.containerId ? meta.containerId : '__ungrouped__';
+      const canUp = idx > 0;
+      const canDown = idx < total - 1;
+      const hasGroups = dayGroupDraft.groups.length > 0;
+
       return `
-        <div data-item-key="${escapeHtml(itemKey)}"
-          class="day-item-card ${isRed ? 'bg-rose-50 border-rose-200' : 'bg-emerald-50 border-emerald-200'} border rounded-2xl p-2.5 flex items-center justify-between gap-2 transition select-none">
-          ${showDragHandle ? `
-            <div class="drag-handle p-1 -ml-1 text-slate-400 hover:text-[#1a73e8] shrink-0 flex items-center justify-center" title="Giữ và kéo vào nhóm">
-              <i data-lucide="grip-vertical" class="w-4 h-4"></i>
+        <div data-item-key="${escapeHtml(itemKey)}" data-container-id="${escapeHtml(containerId)}"
+          class="day-item-card ${isRed ? 'bg-rose-50 border-rose-200' : 'bg-emerald-50 border-emerald-200'} ${isSortActive ? 'day-item-sort-active' : ''} border rounded-2xl p-2.5 transition select-none">
+          <div class="flex items-center justify-between gap-2">
+            ${showDragHandle ? `
+              <div class="drag-handle p-2 -ml-1.5 rounded-xl ${isSortActive ? 'bg-[#1a73e8] text-white shadow-xs' : 'text-slate-400 hover:text-[#1a73e8] hover:bg-blue-100/70 active:bg-blue-200/80'} shrink-0 flex items-center justify-center transition"
+                role="button" tabindex="0" title="Giữ kéo để di chuyển hoặc chạm để sắp xếp">
+                <i data-lucide="grip-vertical" class="w-4 h-4"></i>
+              </div>
+            ` : ''}
+            <div class="min-w-0 flex-1">
+              <span class="text-[10px] font-bold ${isRed ? 'bg-rose-600' : 'bg-emerald-600'} text-white px-1.5 py-0.5 rounded">
+                ${isRed ? 'BÁO DATE' : 'BÁO MAIL'}
+              </span>
+              ${ev._pendingSync ? `<span class="ml-1 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded animate-pulse">Đang lưu...</span>` : ''}
+              <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBao ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
+              <div class="text-[11px] text-slate-600">HSD: ${escapeHtml(ev.hsdDisplay)} ${ev.category ? '• ' + escapeHtml(ev.category) : ''}</div>
+            </div>
+            <div class="flex flex-col gap-1 shrink-0">
+              <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="${ev.type}" data-st="bao_date" type="button"
+                class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
+                ${ev.type === 'green' ? 'Báo mail' : 'Báo date'}
+              </button>
+              ${isRed ? `
+                <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="het" type="button"
+                  class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isHet ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-rose-200 text-rose-700'}">
+                  Hết
+                </button>
+              ` : ''}
+            </div>
+          </div>
+          ${isSortActive ? `
+            <div class="mt-2 pt-2 border-t ${isRed ? 'border-rose-200/80' : 'border-emerald-200/80'} flex items-center justify-between gap-1.5 flex-wrap">
+              <div class="flex items-center gap-1">
+                <button data-sort-up="${escapeHtml(itemKey)}" type="button" ${!canUp ? 'disabled' : ''}
+                  class="btn-quick-sort-up inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${canUp ? 'bg-white hover:bg-blue-50 text-[#1a73e8] border-blue-200 active:scale-95' : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'}">
+                  <i data-lucide="arrow-up" class="w-3.5 h-3.5"></i>
+                  <span>Lên</span>
+                </button>
+                <button data-sort-down="${escapeHtml(itemKey)}" type="button" ${!canDown ? 'disabled' : ''}
+                  class="btn-quick-sort-down inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${canDown ? 'bg-white hover:bg-blue-50 text-[#1a73e8] border-blue-200 active:scale-95' : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'}">
+                  <i data-lucide="arrow-down" class="w-3.5 h-3.5"></i>
+                  <span>Xuống</span>
+                </button>
+              </div>
+              <div class="flex items-center gap-1.5">
+                ${hasGroups ? `
+                  <select data-quick-move="${escapeHtml(itemKey)}" aria-label="Chuyển nhóm"
+                    class="sel-quick-move-grp max-w-[130px] px-2 py-1 text-[11px] font-semibold bg-white border border-blue-200 text-slate-800 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#1a73e8]">
+                    ${dayGroupDraft.groups.map(g => `<option value="${escapeHtml(g.id)}" ${containerId === g.id ? 'selected' : ''}>Nhóm: ${escapeHtml(g.name)}</option>`).join('')}
+                    <option value="__ungrouped__" ${containerId === '__ungrouped__' ? 'selected' : ''}>Chưa phân nhóm</option>
+                  </select>
+                ` : ''}
+                <button type="button" class="btn-close-quick-sort px-2 py-1 rounded-lg bg-[#1a73e8] text-white text-[11px] font-semibold">Xong</button>
+              </div>
             </div>
           ` : ''}
-          <div class="min-w-0 flex-1">
-            <span class="text-[10px] font-bold ${isRed ? 'bg-rose-600' : 'bg-emerald-600'} text-white px-1.5 py-0.5 rounded">
-              ${isRed ? 'BÁO DATE' : 'BÁO MAIL'}
-            </span>
-            ${ev._pendingSync ? `<span class="ml-1 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded animate-pulse">Đang lưu...</span>` : ''}
-            <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBao ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
-            <div class="text-[11px] text-slate-600">HSD: ${escapeHtml(ev.hsdDisplay)} ${ev.category ? '• ' + escapeHtml(ev.category) : ''}</div>
-          </div>
-          <div class="flex flex-col gap-1 shrink-0">
-            <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="${ev.type}" data-st="bao_date" type="button"
-              class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
-              ${ev.type === 'green' ? 'Báo mail' : 'Báo date'}
-            </button>
-            ${isRed ? `
-              <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="het" type="button"
-                class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isHet ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-rose-200 text-rose-700'}">
-                Hết
-              </button>
-            ` : ''}
-          </div>
         </div>
       `;
     }
 
     function bindDayCardDragAndDrop_(listEl) {
-      if (dayGroupDraft.groups.length === 0) return;
+      const canReorder = dayGroupDraft.groups.length > 0 || (dayGroupDraft.items && dayGroupDraft.items.length > 1);
+      if (!canReorder) return;
 
-      const startDrag = (cardEl, startEvent) => {
+      const startDrag = (cardEl, startEvent, fromHandle) => {
         const itemKey = cardEl.dataset.itemKey;
         if (!itemKey) return;
         const pointerId = startEvent.pointerId;
         const startX = startEvent.clientX;
         const startY = startEvent.clientY;
+        let lastClientY = startY;
         let dragging = false;
         let ghostEl = null;
+        let indicatorEl = null;
         let offsetX = 0;
         let offsetY = 0;
         let activeZone = null;
+        let dropBeforeKey = null;
+        let scrollRaf = null;
+
+        const clearDropIndicator = () => {
+          if (indicatorEl && indicatorEl.parentNode) {
+            indicatorEl.parentNode.removeChild(indicatorEl);
+          }
+          indicatorEl = null;
+          dropBeforeKey = null;
+        };
 
         const clearActiveZone = () => {
           if (activeZone) {
@@ -2966,23 +3205,108 @@
           }
         };
 
+        const stopAutoScroll = () => {
+          if (scrollRaf) {
+            cancelAnimationFrame(scrollRaf);
+            scrollRaf = null;
+          }
+        };
+
+        const runAutoScroll = () => {
+          if (!dragging) { scrollRaf = null; return; }
+          const listRect = listEl.getBoundingClientRect();
+          const edge = 56;
+          let delta = 0;
+          if (lastClientY < listRect.top + edge) {
+            delta = -Math.max(4, Math.round(((listRect.top + edge) - lastClientY) / 4));
+          } else if (lastClientY > listRect.bottom - edge) {
+            delta = Math.max(4, Math.round((lastClientY - (listRect.bottom - edge)) / 4));
+          }
+          if (delta !== 0) {
+            listEl.scrollTop += delta;
+          }
+          scrollRaf = requestAnimationFrame(runAutoScroll);
+        };
+
+        const findDropZoneAtPoint = (clientX, clientY) => {
+          const elems = document.elementsFromPoint(clientX, clientY);
+          for (let i = 0; i < elems.length; i++) {
+            const z = elems[i].closest && elems[i].closest('[data-drop-group-id]');
+            if (z && listEl.contains(z)) return z;
+          }
+          const listRect = listEl.getBoundingClientRect();
+          if (clientX >= listRect.left - 30 && clientX <= listRect.right + 30 && clientY >= listRect.top - 30 && clientY <= listRect.bottom + 30) {
+            const zones = Array.from(listEl.querySelectorAll('[data-drop-group-id]'));
+            let nearest = null;
+            let bestDist = Infinity;
+            zones.forEach(z => {
+              const r = z.getBoundingClientRect();
+              const dist = clientY < r.top ? (r.top - clientY) : (clientY > r.bottom ? (clientY - r.bottom) : 0);
+              if (dist < bestDist) {
+                bestDist = dist;
+                nearest = z;
+              }
+            });
+            return nearest;
+          }
+          return null;
+        };
+
+        const updateDropIndicator = (zoneEl, clientY) => {
+          if (!zoneEl) {
+            clearDropIndicator();
+            return;
+          }
+          const container = zoneEl.querySelector('[data-group-items-list]') || zoneEl;
+          const siblings = Array.from(container.children).filter(
+            ch => ch.classList && ch.classList.contains('day-item-card') && ch !== cardEl
+          );
+
+          let beforeCard = null;
+          for (let i = 0; i < siblings.length; i++) {
+            const rect = siblings[i].getBoundingClientRect();
+            if (clientY < rect.top + rect.height / 2) {
+              beforeCard = siblings[i];
+              break;
+            }
+          }
+
+          dropBeforeKey = beforeCard ? (beforeCard.dataset.itemKey || null) : null;
+          if (!indicatorEl) {
+            indicatorEl = document.createElement('div');
+            indicatorEl.className = 'drop-indicator-line';
+          }
+          if (beforeCard) {
+            if (indicatorEl.parentNode !== container || indicatorEl.nextSibling !== beforeCard) {
+              container.insertBefore(indicatorEl, beforeCard);
+            }
+          } else {
+            if (indicatorEl.parentNode !== container || container.lastElementChild !== indicatorEl) {
+              container.appendChild(indicatorEl);
+            }
+          }
+        };
+
         const onMove = (ev) => {
           if (ev.pointerId !== pointerId) return;
+          lastClientY = ev.clientY;
           const dx = ev.clientX - startX;
           const dy = ev.clientY - startY;
           if (!dragging) {
-            if (Math.hypot(dx, dy) < 6) return;
+            if (Math.hypot(dx, dy) < 5) return;
             dragging = true;
             const rect = cardEl.getBoundingClientRect();
             offsetX = startX - rect.left;
             offsetY = startY - rect.top;
             ghostEl = cardEl.cloneNode(true);
             ghostEl.classList.add('drag-ghost');
+            ghostEl.classList.remove('day-item-sort-active');
             ghostEl.style.width = `${rect.width}px`;
             ghostEl.style.left = `${rect.left}px`;
             ghostEl.style.top = `${rect.top}px`;
             document.body.appendChild(ghostEl);
             cardEl.classList.add('drag-source-hidden');
+            if (!scrollRaf) scrollRaf = requestAnimationFrame(runAutoScroll);
           }
           if (ev.cancelable) ev.preventDefault();
           if (ghostEl) {
@@ -2990,20 +3314,7 @@
             ghostEl.style.top = `${ev.clientY - offsetY}px`;
           }
 
-          // Cuộn mượt danh sách khi kéo gần mép trên/dưới
-          const listRect = listEl.getBoundingClientRect();
-          if (ev.clientY < listRect.top + 42) {
-            listEl.scrollTop -= 10;
-          } else if (ev.clientY > listRect.bottom - 42) {
-            listEl.scrollTop += 10;
-          }
-
-          const elems = document.elementsFromPoint(ev.clientX, ev.clientY);
-          let foundZone = null;
-          for (let i = 0; i < elems.length; i++) {
-            const z = elems[i].closest && elems[i].closest('[data-drop-group-id]');
-            if (z) { foundZone = z; break; }
-          }
+          const foundZone = findDropZoneAtPoint(ev.clientX, ev.clientY);
           if (foundZone !== activeZone) {
             clearActiveZone();
             if (foundZone) {
@@ -3011,26 +3322,34 @@
               activeZone.classList.add('drop-zone-active');
             }
           }
+          updateDropIndicator(activeZone, ev.clientY);
         };
 
         const cleanup = (ev) => {
           if (ev && ev.pointerId !== pointerId) return;
+          stopAutoScroll();
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
           window.removeEventListener('pointercancel', onCancel);
           cardEl.classList.remove('drag-source-hidden');
           if (ghostEl && ghostEl.parentNode) ghostEl.parentNode.removeChild(ghostEl);
           ghostEl = null;
+          clearDropIndicator();
           clearActiveZone();
         };
 
         const onUp = (ev) => {
           if (ev.pointerId !== pointerId) return;
           const dropTargetId = activeZone ? activeZone.dataset.dropGroupId : null;
+          const targetBeforeKey = dropBeforeKey;
           const wasDragging = dragging;
           cleanup(ev);
           if (wasDragging && dropTargetId) {
-            moveItemToDayGroup_(itemKey, dropTargetId);
+            dayGroupDraft.activeSortKey = null;
+            moveItemToPosition_(itemKey, dropTargetId, targetBeforeKey);
+          } else if (!wasDragging && fromHandle) {
+            dayGroupDraft.activeSortKey = (dayGroupDraft.activeSortKey === itemKey) ? null : itemKey;
+            renderCalDayModalContent_();
           }
         };
 
@@ -3047,14 +3366,22 @@
           handleEl.addEventListener('pointerdown', (e) => {
             if (e.pointerType === 'mouse' && e.button !== 0) return;
             e.stopPropagation();
-            startDrag(cardEl, e);
+            if (e.cancelable) e.preventDefault();
+            startDrag(cardEl, e, true);
+          });
+          handleEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              const k = cardEl.dataset.itemKey;
+              dayGroupDraft.activeSortKey = (dayGroupDraft.activeSortKey === k) ? null : k;
+              renderCalDayModalContent_();
+            }
           });
         }
-        // Trên máy tính (chuột), cho phép kéo ở bất kỳ vị trí nào trên thẻ (trừ nút bấm)
         cardEl.addEventListener('pointerdown', (e) => {
           if (e.pointerType !== 'mouse' || e.button !== 0) return;
-          if (e.target.closest('button, input, .drag-handle')) return;
-          startDrag(cardEl, e);
+          if (e.target.closest('button, input, select, .drag-handle')) return;
+          startDrag(cardEl, e, false);
         });
       });
     }
@@ -3064,11 +3391,14 @@
       const dedupedItems = dayGroupDraft.items || [];
       const listEl = document.getElementById('calDayModalList');
       const hasGroups = dayGroupDraft.groups.length > 0;
+      const showHandles = hasGroups || dedupedItems.length > 1;
 
       document.getElementById('calDayModalTitle').textContent = `Ngày ${formatDisplayDate(iso)}`;
       document.getElementById('calDayModalSubtitle').textContent = hasGroups
-        ? `${dedupedItems.length} sản phẩm • ${dayGroupDraft.groups.length} nhóm (kéo thả vào ô nhóm)`
-        : `${dedupedItems.length} sản phẩm`;
+        ? `${dedupedItems.length} sản phẩm • ${dayGroupDraft.groups.length} nhóm (kéo hoặc bấm ⋮⋮ để sắp xếp)`
+        : (dedupedItems.length > 1
+          ? `${dedupedItems.length} sản phẩm (kéo hoặc bấm ⋮⋮ để sắp xếp)`
+          : `${dedupedItems.length} sản phẩm`);
       updateDayGroupToolbarUI_();
 
       const itemByKey = {};
@@ -3118,9 +3448,9 @@
                   </button>
                 </div>
               </div>
-              <div class="space-y-2 min-h-[40px]">
+              <div data-group-items-list="true" class="space-y-2 min-h-[40px]">
                 ${grpItems.length > 0
-                  ? grpItems.map(ev => renderDayProductCardHtml_(ev, true)).join('')
+                  ? grpItems.map((ev, idx) => renderDayProductCardHtml_(ev, true, { containerId: grp.id, index: idx, total: grpItems.length })).join('')
                   : `<div class="py-3 text-center text-[11px] text-slate-400 italic">Kéo thả sản phẩm vào đây...</div>`
                 }
               </div>
@@ -3129,7 +3459,7 @@
         });
       }
 
-      const ungroupedItems = dedupedItems.filter(ev => !assignedKeys.has(getDayItemGroupKey_(ev)));
+      const ungroupedItems = getVisibleOrderedUngroupedItems_(dedupedItems, assignedKeys);
       if (hasGroups) {
         html += `
           <div data-drop-group-id="__ungrouped__"
@@ -3138,20 +3468,53 @@
               <span>Chưa phân nhóm</span>
               <span>${ungroupedItems.length} SP</span>
             </div>
-            ${ungroupedItems.length > 0
-              ? ungroupedItems.map(ev => renderDayProductCardHtml_(ev, true)).join('')
-              : `<div class="py-2 text-center text-[11px] text-slate-400 italic">Kéo sản phẩm vào đây để bỏ khỏi nhóm</div>`
-            }
+            <div data-group-items-list="true" class="space-y-2 min-h-[32px]">
+              ${ungroupedItems.length > 0
+                ? ungroupedItems.map((ev, idx) => renderDayProductCardHtml_(ev, true, { containerId: '__ungrouped__', index: idx, total: ungroupedItems.length })).join('')
+                : `<div class="py-2 text-center text-[11px] text-slate-400 italic">Kéo sản phẩm vào đây để bỏ khỏi nhóm</div>`
+              }
+            </div>
           </div>
         `;
       } else {
-        html += dedupedItems.map(ev => renderDayProductCardHtml_(ev, false)).join('');
+        html += `
+          <div data-drop-group-id="__ungrouped__" data-group-items-list="true" class="space-y-2 rounded-2xl transition">
+            ${ungroupedItems.map((ev, idx) => renderDayProductCardHtml_(ev, showHandles, { containerId: '__ungrouped__', index: idx, total: ungroupedItems.length })).join('')}
+          </div>
+        `;
       }
 
       listEl.innerHTML = html;
 
       listEl.querySelectorAll('.btn-status-chk').forEach(b => {
         b.addEventListener('click', () => toggleIndependentStatus(b.dataset.recId, b.dataset.evType, b.dataset.st));
+      });
+      listEl.querySelectorAll('.btn-quick-sort-up').forEach(b => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          stepItemOrder_(b.dataset.sortUp, -1);
+        });
+      });
+      listEl.querySelectorAll('.btn-quick-sort-down').forEach(b => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          stepItemOrder_(b.dataset.sortDown, 1);
+        });
+      });
+      listEl.querySelectorAll('.sel-quick-move-grp').forEach(sel => {
+        sel.addEventListener('change', (e) => {
+          e.stopPropagation();
+          const k = sel.dataset.quickMove;
+          dayGroupDraft.activeSortKey = k;
+          moveItemToPosition_(k, sel.value, null);
+        });
+      });
+      listEl.querySelectorAll('.btn-close-quick-sort').forEach(b => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          dayGroupDraft.activeSortKey = null;
+          renderCalDayModalContent_();
+        });
       });
       listEl.querySelectorAll('.btn-edit-grp').forEach(b => {
         b.addEventListener('click', () => {
@@ -3208,12 +3571,15 @@
         return true;
       });
       if (dayGroupDraft.iso !== iso) {
+        const split = splitStoredDayGroups_(state.dayGroups[iso] || []);
         dayGroupDraft.iso = iso;
-        dayGroupDraft.groups = cloneDayGroups_(state.dayGroups[iso] || []);
+        dayGroupDraft.groups = split.groups;
+        dayGroupDraft.ungroupedOrder = split.ungroupedOrder;
         dayGroupDraft.editingGroupId = null;
+        dayGroupDraft.activeSortKey = null;
         dayGroupDraft.syncState = (dayGroupAutoSave.inFlight[iso] || dayGroupAutoSave.timers[iso])
           ? 'saving'
-          : (dayGroupDraft.groups.length > 0 ? 'saved' : 'idle');
+          : ((dayGroupDraft.groups.length > 0 || dayGroupDraft.ungroupedOrder.length > 0) ? 'saved' : 'idle');
       }
       dayGroupDraft.items = dedupedItems;
       renderCalDayModalContent_();
@@ -3822,7 +4188,7 @@
           const clean = String(activeInp.value || '').replace(/[\u00A0\s]+/g, ' ').trim();
           if (grp && clean && clean !== grp.name) {
             grp.name = clean;
-            syncDayGroupsStateLocal_(closingIso, dayGroupDraft.groups);
+            syncDayGroupsStateLocal_(closingIso, dayGroupDraft.groups, dayGroupDraft.ungroupedOrder);
             dayGroupAutoSave.timers[closingIso] = dayGroupAutoSave.timers[closingIso] || true;
           }
         }

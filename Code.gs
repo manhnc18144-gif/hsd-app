@@ -18,6 +18,7 @@ const SHEET_XUAT_TRA = 'Xuất trả';
 const SHEET_KO_XUAT_TRA = 'Ko Xuất trả';
 const SHEET_LICH = 'Lịch';
 const SHEET_DANH_MUC = 'Danh mục';
+const SHEET_NHOM_SP = 'Nhom_SanPham';
 
 const ALIASES_XUAT_TRA = ['Xuất trả', 'Xuat tra', 'Xuat_Tra'];
 const ALIASES_KO_XUAT_TRA = ['Ko Xuất trả', 'Không xuất trả', 'ko xuất trả', 'Khong xuat tra', 'Ko_Xuat_Tra', 'Khong_Xuat_Tra'];
@@ -32,14 +33,18 @@ const HEADERS_SESSIONS = ['Token', 'User_ID', 'Username', 'Display_Name', 'Expir
 const HEADERS_XUAT_TRA = ['Barcode', 'Tên sản phẩm', 'Danh mục', 'Ngày dự tính', 'HSD', 'Trạng thái', 'User_ID'];
 const HEADERS_KO_XUAT_TRA = ['Barcode', 'Tên sản phẩm', 'Danh mục', 'HSD', 'Trạng thái', 'User_ID'];
 const HEADERS_DANH_MUC = ['Tên danh mục', 'User_ID'];
+const HEADERS_NHOM_SP = ['User_ID', 'Date_Iso', 'Groups_Json', 'Updated_At'];
+const HEADERS_MASTER_TRACUU = ['Vật tư', 'POS Article description', 'GTIN', 'Normal selling price', 'UOM'];
 
 const MASTER_CACHE_KEY = 'MASTER_TRACUU_MAP_V1';
 const MASTER_CACHE_META_KEY = 'MASTER_TRACUU_META_V1';
 const MASTER_CACHE_TTL = 21600; // 6 giờ
-const MASTER_CACHE_CHUNK_SIZE = 85000;
+const MASTER_CACHE_CHUNK_SIZE = 30000;
 
 const RECORDS_CACHE_PREFIX = 'HSD_RECORDS_EVENTS_V4_';
 const RECORDS_CACHE_TTL = 120; // 2 phút
+const DUP_IDX_CACHE_TTL = 21600; // 6 giờ
+const APP_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 ngày
 
 // ==================== QUẢN LÝ TÀI KHOẢN & PHIÊN ====================
@@ -108,6 +113,14 @@ function isUserActive_(val) {
   return s !== 'false' && s !== '0' && s !== 'no' && s !== 'locked' && s !== 'disabled';
 }
 
+const USERS_CACHE_KEY = 'USERS_LOOKUP_V1';
+
+function invalidateUsersCache_() {
+  try {
+    CacheService.getScriptCache().remove(USERS_CACHE_KEY);
+  } catch (_) {}
+}
+
 function getUsersColMap_(sheet) {
   const hdr = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getValues()[0].map(h => normalizeHeaderKey_(h));
   return {
@@ -117,6 +130,44 @@ function getUsersColMap_(sheet) {
     cRole: findColIndexByAliases_(hdr, ['role', 'vai trò', 'quyền'], 3),
     cActive: findColIndexByAliases_(hdr, ['active', 'status', 'trạng thái'], 4)
   };
+}
+
+function loadUsersListCached_(ss, forceReload) {
+  const cache = CacheService.getScriptCache();
+  if (!forceReload) {
+    try {
+      const raw = cache.get(USERS_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (_) {}
+  }
+
+  const sheet = getOrCreateUsersSheet_(ss);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  const cols = getUsersColMap_(sheet);
+  const vals = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
+  const list = [];
+  for (let i = 0; i < vals.length; i++) {
+    const rowUserId = normalizeUserId_(vals[i][cols.cUserId]);
+    const rowDisplayName = String(vals[i][cols.cDisplayName] || '').trim();
+    if (!rowUserId && !rowDisplayName) continue;
+    list.push({
+      userId: rowUserId,
+      displayName: rowDisplayName,
+      passwordHash: String(vals[i][cols.cPasswordHash] || '').trim(),
+      role: String(vals[i][cols.cRole] || 'user').trim().toLowerCase(),
+      active: isUserActive_(vals[i][cols.cActive])
+    });
+  }
+  try {
+    const json = JSON.stringify(list);
+    if (json.length < 90000) cache.put(USERS_CACHE_KEY, json, 600);
+  } catch (_) {}
+  return list;
 }
 
 function generateUniqueUserId_(sheet, cUserId) {
@@ -137,7 +188,7 @@ function generateUniqueUserId_(sheet, cUserId) {
   return 'USR_' + String(Date.now()).slice(-4);
 }
 
-function registerUser(displayNameRaw, passwordRaw) {
+function registerUser(displayNameRaw, passwordRaw, includeInitialData, skipMasterProducts) {
   const displayName = String(displayNameRaw || '').replace(/[\u00A0\s]+/g, ' ').trim();
   const password = String(passwordRaw || '').trim();
 
@@ -180,7 +231,7 @@ function registerUser(displayNameRaw, passwordRaw) {
     const formats = new Array(numCols).fill('@');
     const nextRow = sheet.getLastRow() + 1;
     sheet.getRange(nextRow, 1, 1, numCols).setValues([newRow]).setNumberFormats([formats]);
-    SpreadsheetApp.flush();
+    invalidateUsersCache_();
 
     const session = createUserSession_(ss, {
       userId: generatedUserId,
@@ -189,18 +240,22 @@ function registerUser(displayNameRaw, passwordRaw) {
       role: 'user'
     });
 
-    return {
+    const resp = {
       ok: true,
       message: 'Đăng ký thành công! Mã User_ID của bạn là ' + generatedUserId,
       token: session.token,
       user: session.user
     };
+    if (includeInitialData) {
+      resp.initialData = buildInitialDataForUser_(ss, session.user, false, Boolean(skipMasterProducts));
+    }
+    return resp;
   } finally {
     lock.releaseLock();
   }
 }
 
-function loginUser(loginInputRaw, passwordRaw) {
+function loginUser(loginInputRaw, passwordRaw, includeInitialData, skipMasterProducts) {
   const rawInput = String(loginInputRaw || '').trim();
   const normIdInput = normalizeUserId_(rawInput);
   const lowerInput = rawInput.toLowerCase();
@@ -210,49 +265,63 @@ function loginUser(loginInputRaw, passwordRaw) {
   }
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = getOrCreateUsersSheet_(ss);
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) {
+  let usersList = loadUsersListCached_(ss, false);
+  if (usersList.length === 0) {
+    usersList = loadUsersListCached_(ss, true);
+  }
+  if (usersList.length === 0) {
     return { ok: false, message: 'Chưa có tài khoản nào trong tab Users.' };
   }
 
-  const cols = getUsersColMap_(sheet);
-  const vals = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
-
-  for (let i = 0; i < vals.length; i++) {
-    const rowUserId = normalizeUserId_(vals[i][cols.cUserId]);
-    const rowDisplayName = String(vals[i][cols.cDisplayName] || '').trim();
-
-    const matched = (rowDisplayName && rowDisplayName.toLowerCase() === lowerInput) ||
-                    (rowUserId && rowUserId === normIdInput);
-    if (!matched) continue;
-
-    if (!isUserActive_(vals[i][cols.cActive])) {
-      return { ok: false, message: 'Tài khoản đang bị khóa (Active = FALSE). Liên hệ quản trị viên.' };
+  let matchedUser = null;
+  for (let i = 0; i < usersList.length; i++) {
+    const u = usersList[i];
+    if ((u.displayName && u.displayName.toLowerCase() === lowerInput) || (u.userId && u.userId === normIdInput)) {
+      matchedUser = u;
+      break;
     }
-
-    const storedHash = vals[i][cols.cPasswordHash];
-    if (!verifyPasswordHash_(password, storedHash)) {
-      return { ok: false, message: 'Mật khẩu không chính xác.' };
-    }
-
-    const role = String(vals[i][cols.cRole] || 'user').trim().toLowerCase();
-    const finalDisplay = rowDisplayName || rowUserId;
-    const session = createUserSession_(ss, {
-      userId: rowUserId,
-      username: finalDisplay,
-      displayName: finalDisplay,
-      role: role
-    });
-
-    return {
-      ok: true,
-      token: session.token,
-      user: session.user
-    };
   }
 
-  return { ok: false, message: 'Không tìm thấy tài khoản "' + rawInput + '" trong tab Users.' };
+  if (!matchedUser) {
+    usersList = loadUsersListCached_(ss, true);
+    for (let i = 0; i < usersList.length; i++) {
+      const u = usersList[i];
+      if ((u.displayName && u.displayName.toLowerCase() === lowerInput) || (u.userId && u.userId === normIdInput)) {
+        matchedUser = u;
+        break;
+      }
+    }
+  }
+
+  if (!matchedUser) {
+    return { ok: false, message: 'Không tìm thấy tài khoản "' + rawInput + '" trong tab Users.' };
+  }
+
+  if (!matchedUser.active) {
+    return { ok: false, message: 'Tài khoản đang bị khóa (Active = FALSE). Liên hệ quản trị viên.' };
+  }
+
+  if (!verifyPasswordHash_(password, matchedUser.passwordHash)) {
+    return { ok: false, message: 'Mật khẩu không chính xác.' };
+  }
+
+  const finalDisplay = matchedUser.displayName || matchedUser.userId;
+  const session = createUserSession_(ss, {
+    userId: matchedUser.userId,
+    username: finalDisplay,
+    displayName: finalDisplay,
+    role: matchedUser.role || 'user'
+  });
+
+  const resp = {
+    ok: true,
+    token: session.token,
+    user: session.user
+  };
+  if (includeInitialData) {
+    resp.initialData = buildInitialDataForUser_(ss, session.user, false, Boolean(skipMasterProducts));
+  }
+  return resp;
 }
 
 function createUserSession_(ss, userObj) {
@@ -293,7 +362,11 @@ function requireUserSession_(token) {
     const parsed = JSON.parse(cachedRaw);
     if (!parsed.expiresAt || parsed.expiresAt > Date.now()) {
       parsed.userId = normalizeUserId_(parsed.userId);
-      cache.put('SESSION_' + cleanToken, JSON.stringify(parsed), 21600);
+      const nowMs = Date.now();
+      if (!parsed.cachedAt || (nowMs - parsed.cachedAt) > 3600000) {
+        parsed.cachedAt = nowMs;
+        cache.put('SESSION_' + cleanToken, JSON.stringify(parsed), 21600);
+      }
       return parsed;
     }
   }
@@ -310,11 +383,17 @@ function requireUserSession_(token) {
           throw new Error('AUTH_REQUIRED: Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
         }
         const userId = normalizeUserId_(vals[i][1]);
+        let restoredRole = 'user';
+        try {
+          const usersList = loadUsersListCached_(ss, false);
+          const foundUser = usersList.find(u => u.userId === userId);
+          if (foundUser && foundUser.role) restoredRole = foundUser.role;
+        } catch (_) {}
         const userObj = {
           userId: userId,
           username: String(vals[i][2] || userId).trim(),
           displayName: String(vals[i][3] || userId).trim(),
-          role: 'user',
+          role: restoredRole,
           expiresAt: expTime || (Date.now() + SESSION_DURATION_MS)
         };
         cache.put('SESSION_' + cleanToken, JSON.stringify(userObj), 21600);
@@ -383,7 +462,7 @@ function changeUserPassword(token, oldPassword, newPassword) {
         }
         const newHash = createSaltedSha256_(newPass);
         sheet.getRange(i + 2, cols.cPasswordHash + 1).setNumberFormat('@').setValue(newHash);
-        SpreadsheetApp.flush();
+        invalidateUsersCache_();
         return { ok: true, message: 'Đổi mật khẩu thành công!' };
       }
     }
@@ -711,6 +790,118 @@ function getAllCategoriesList_(userId, forceReload) {
   return list;
 }
 
+// ==================== NHÓM SẢN PHẨM THEO NGÀY (THEO USER_ID) ====================
+
+function getOrCreateNhomSpSheet_(ss) {
+  let sheet = ss.getSheetByName(SHEET_NHOM_SP);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_NHOM_SP);
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, HEADERS_NHOM_SP.length).setValues([HEADERS_NHOM_SP]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function getUserDayGroups_(ss, userId) {
+  const uid = normalizeUserId_(userId);
+  const result = {};
+  if (!uid) return result;
+  const sheet = ss.getSheetByName(SHEET_NHOM_SP);
+  if (!sheet || sheet.getLastRow() < 2) return result;
+
+  const numRows = sheet.getLastRow() - 1;
+  const vals = sheet.getRange(2, 1, numRows, Math.max(4, sheet.getLastColumn())).getValues();
+  for (let i = 0; i < vals.length; i++) {
+    if (!rowBelongsToUser_(vals[i][0], uid)) continue;
+    const dateIso = String(vals[i][1] || '').trim();
+    const rawJson = String(vals[i][2] || '').trim();
+    if (!dateIso || !rawJson) continue;
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        result[dateIso] = parsed;
+      }
+    } catch (_) {}
+  }
+  return result;
+}
+
+function saveDayProductGroups(token, dateIsoRaw, groupsRaw) {
+  const user = requireUserSession_(token);
+  const dateIso = String(dateIsoRaw || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) {
+    return { ok: false, message: 'Ngày không hợp lệ.' };
+  }
+
+  const inputGroups = Array.isArray(groupsRaw) ? groupsRaw : [];
+  const usedItemKeys = {};
+  const sanitized = [];
+  for (let i = 0; i < inputGroups.length; i++) {
+    const g = inputGroups[i] || {};
+    const name = String(g.name || '').replace(/[\u00A0\s]+/g, ' ').trim() || ('Nhóm ' + (sanitized.length + 1));
+    const id = String(g.id || ('grp_' + (i + 1) + '_' + Date.now())).trim();
+    const keys = [];
+    if (Array.isArray(g.itemKeys)) {
+      for (let k = 0; k < g.itemKeys.length; k++) {
+        const ik = String(g.itemKeys[k] || '').trim();
+        if (ik && !usedItemKeys[ik]) {
+          usedItemKeys[ik] = true;
+          keys.push(ik);
+        }
+      }
+    }
+    if (id === '__ungrouped_order__' && keys.length === 0) continue;
+    sanitized.push({ id: id, name: name, itemKeys: keys });
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    throw new Error('Hệ thống đang bận lưu nhóm, vui lòng thử lại sau 1 giây.');
+  }
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
+    const sheet = getOrCreateNhomSpSheet_(ss);
+    const lastRow = sheet.getLastRow();
+    let matchedRow = -1;
+
+    if (lastRow >= 2) {
+      const vals = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+      for (let i = vals.length - 1; i >= 0; i--) {
+        if (rowBelongsToUser_(vals[i][0], user.userId) && String(vals[i][1] || '').trim() === dateIso) {
+          matchedRow = i + 2;
+          break;
+        }
+      }
+    }
+
+    if (sanitized.length === 0) {
+      if (matchedRow >= 2) {
+        sheet.deleteRow(matchedRow);
+      }
+      return { ok: true, dateIso: dateIso, groups: [] };
+    }
+
+    const jsonStr = JSON.stringify(sanitized);
+    const updatedAt = Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy HH:mm');
+    const rowData = [user.userId, dateIso, jsonStr, updatedAt];
+    const rowFormats = ['@', '@', '@', '@'];
+
+    if (matchedRow >= 2) {
+      sheet.getRange(matchedRow, 1, 1, 4).setNumberFormats([rowFormats]).setValues([rowData]);
+    } else {
+      const nextRow = sheet.getLastRow() + 1;
+      sheet.getRange(nextRow, 1, 1, 4).setNumberFormats([rowFormats]).setValues([rowData]);
+    }
+
+    return { ok: true, dateIso: dateIso, groups: sanitized };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 // ==================== CACHE MASTER_TRACUU (DÙNG CHUNG) ====================
 
 function clearMasterTraCuuCacheInternal_() {
@@ -733,7 +924,7 @@ function writeMasterCache_(rows) {
   const cache = CacheService.getScriptCache();
   clearMasterTraCuuCacheInternal_();
   const json = JSON.stringify(rows);
-  if (!json || json.length > MASTER_CACHE_CHUNK_SIZE * 25) return;
+  if (!json || json.length > MASTER_CACHE_CHUNK_SIZE * 60) return;
 
   const totalChunks = Math.ceil(json.length / MASTER_CACHE_CHUNK_SIZE);
   const entries = {};
@@ -785,6 +976,44 @@ function invalidateRecordsCache_(userId) {
   } catch (_) {}
 }
 
+function invalidateRecordsOnlyCache_(userId) {
+  try {
+    if (userId) {
+      const uid = normalizeUserId_(userId);
+      CacheService.getScriptCache().remove(RECORDS_CACHE_PREFIX + uid);
+    }
+  } catch (_) {}
+}
+
+function buildDuplicateIndexFromRecords_(records) {
+  const idx = { xt: {}, koxt: {} };
+  (records || []).forEach(rec => {
+    const bcClean = formatBarcodeCell_(rec.barcode).replace(/^0+/, '').toLowerCase();
+    const nameClean = String(rec.name || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+    const hsdDisp = String(rec.hsdDisplay || '').trim();
+    const idPart = bcClean || nameClean;
+    if (!idPart || !hsdDisp) return;
+    const mapKey = idPart + '|' + hsdDisp;
+    if (rec.isReturnable) {
+      idx.xt[mapKey] = String(rec.retDisplay || '').trim();
+    } else {
+      idx.koxt[mapKey] = true;
+    }
+  });
+  return idx;
+}
+
+function saveUserDuplicateIndexToCache_(userId, idx) {
+  try {
+    if (!userId || !idx) return;
+    const key = 'DUP_IDX_V1_' + normalizeUserId_(userId);
+    const json = JSON.stringify(idx);
+    if (json && json.length < 90000) {
+      CacheService.getScriptCache().put(key, json, DUP_IDX_CACHE_TTL);
+    }
+  } catch (_) {}
+}
+
 function getCachedRecordsAndEvents_(ss, tz, userId, forceReload) {
   const cache = CacheService.getScriptCache();
   const cacheKey = RECORDS_CACHE_PREFIX + normalizeUserId_(userId);
@@ -828,6 +1057,7 @@ function initializeMultiUserSchema() {
   const xtSheet = getOrCreateSheet_(ss, SHEET_XUAT_TRA, ALIASES_XUAT_TRA, HEADERS_XUAT_TRA);
   const koXtSheet = getOrCreateSheet_(ss, SHEET_KO_XUAT_TRA, ALIASES_KO_XUAT_TRA, HEADERS_KO_XUAT_TRA);
   const dmSheet = getOrCreateDanhMucSheet_(ss);
+  getOrCreateNhomSpSheet_(ss);
   ensureUserIdColumn_(xtSheet);
   ensureUserIdColumn_(koXtSheet);
   ensureUserIdColumn_(dmSheet);
@@ -863,7 +1093,13 @@ function testMasterBarcodeConnection() {
 }
 
 function doGet() {
-  return HtmlService.createHtmlOutputFromFile('Index')
+  let output;
+  try {
+    output = HtmlService.createHtmlOutputFromFile('index');
+  } catch (_) {
+    output = HtmlService.createHtmlOutputFromFile('Index');
+  }
+  return output
     .setTitle('Quản lý HSD & Xuất trả (Multi-User)')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
@@ -974,89 +1210,214 @@ function warmUpMasterTraCuuCacheMenu() {
   SpreadsheetApp.getUi().alert('Đã làm ấm cache Master_TraCuu (' + rows.length + ' mã)');
 }
 
+function addProductToMaster(token, payload) {
+  requireUserSession_(token);
+  const data = payload || {};
+  const gtin = formatBarcodeCell_(data.gtin !== undefined ? data.gtin : data.barcode);
+  const posDesc = String(data.posDesc !== undefined ? data.posDesc : (data.name || '')).replace(/[\u00A0\s]+/g, ' ').trim();
+  const vatTu = formatBarcodeCell_(data.vatTu);
+  const priceRaw = String(data.price !== undefined && data.price !== null ? data.price : '').replace(/[\u00A0\s]+/g, ' ').trim();
+  const uom = String(data.uom || '').replace(/[\u00A0\s]+/g, ' ').trim();
+
+  if (!gtin) {
+    return { ok: false, message: 'Vui lòng nhập mã Barcode (GTIN).' };
+  }
+  if (!posDesc) {
+    return { ok: false, message: 'Vui lòng nhập Tên sản phẩm (POS Article description).' };
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    throw new Error('Hệ thống đang bận cập nhật Master_TraCuu, vui lòng thử lại sau 2 giây.');
+  }
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    let sheet = findMasterTraCuuSheet_(ss);
+    if (!sheet) {
+      sheet = ss.insertSheet(SHEET_MASTER_TRACUU);
+    }
+    if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, HEADERS_MASTER_TRACUU.length).setValues([HEADERS_MASTER_TRACUU]).setFontWeight('bold');
+      sheet.setFrozenRows(1);
+    }
+
+    const lastCol = Math.max(sheet.getLastColumn(), HEADERS_MASTER_TRACUU.length);
+    const hdr = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => normalizeHeaderKey_(h));
+    const cVatTu = findColIndexByAliases_(hdr, ['vật tư', 'vât tư', 'vat tu', 'ma vat tu', 'mã vật tư'], 0);
+    const cPosDesc = findColIndexByAliases_(hdr, ['pos article description', 'tên sản phẩm', 'ten_sp', 'ten sp'], 1);
+    const cGtin = findColIndexByAliases_(hdr, ['gtin', 'barcode', 'mã vạch'], 2);
+    const cPrice = findColIndexByAliases_(hdr, ['normal selling price', 'giá bán', 'gia ban'], 3);
+    const cUom = findColIndexByAliases_(hdr, ['uom', 'danh mục', 'danh_muc', 'đơn vị'], 4);
+
+    // Kiểm tra trùng GTIN trong danh mục Master_TraCuu
+    const masterRows = loadMasterTraCuuRows_(sheet, false);
+    const cleanTarget = gtin.replace(/^0+/, '');
+    for (let i = 0; i < masterRows.length; i++) {
+      const item = masterRows[i];
+      const itemGtinClean = String(item.gtin || '').replace(/^0+/, '');
+      if (item.gtin === gtin || (cleanTarget && itemGtinClean === cleanTarget)) {
+        return {
+          ok: false,
+          duplicate: true,
+          message: 'Mã Barcode "' + gtin + '" đã tồn tại trong Master_TraCuu: "' + item.posDesc + '".',
+          product: {
+            barcode: item.gtin || gtin,
+            name: item.posDesc,
+            category: '',
+            vatTu: item.vatTu || '',
+            price: item.price || '',
+            uom: item.uom || '',
+            latestHsd: '',
+            returnDays: null,
+            fromMaster: true
+          }
+        };
+      }
+    }
+
+    const numCols = Math.max(lastCol, cVatTu + 1, cPosDesc + 1, cGtin + 1, cPrice + 1, cUom + 1, 5);
+    const newRow = new Array(numCols).fill('');
+    const formats = new Array(numCols).fill('@');
+
+    newRow[cVatTu] = vatTu;
+    newRow[cPosDesc] = posDesc;
+    newRow[cGtin] = gtin;
+    newRow[cUom] = uom;
+
+    if (priceRaw !== '') {
+      const numericPrice = priceRaw.replace(/,/g, '');
+      if (/^\d+(?:\.\d+)?$/.test(numericPrice)) {
+        newRow[cPrice] = Number(numericPrice);
+        formats[cPrice] = '#,##0';
+      } else {
+        newRow[cPrice] = priceRaw;
+      }
+    }
+
+    const nextRow = sheet.getLastRow() + 1;
+    sheet.getRange(nextRow, 1, 1, numCols)
+      .setNumberFormats([formats])
+      .setValues([newRow]);
+
+    // Cập nhật ngay vào cache chung 6h của Master_TraCuu để mọi tài khoản tra cứu thấy liền
+    const updatedMasterRows = masterRows.concat([{
+      vatTu: vatTu,
+      gtin: gtin,
+      posDesc: posDesc,
+      price: priceRaw,
+      uom: uom
+    }]);
+    writeMasterCache_(updatedMasterRows);
+
+    return {
+      ok: true,
+      message: 'Đã lưu "' + posDesc + '" vào tab Master_TraCuu!',
+      product: {
+        barcode: gtin,
+        name: posDesc,
+        category: '',
+        vatTu: vatTu,
+        price: priceRaw,
+        uom: uom,
+        latestHsd: '',
+        returnDays: null,
+        fromMaster: true
+      }
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 // ==================== API CHÍNH (DỮ LIỆU & DANH MỤC RIÊNG THEO USER_ID) ====================
 
-function getInitialData(token, forceReload) {
+function getInitialData(token, forceReload, skipMasterProducts) {
   const user = requireUserSession_(token);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
+  return buildInitialDataForUser_(ss, user, Boolean(forceReload), Boolean(skipMasterProducts));
+}
+
+function buildInitialDataForUser_(ss, user, reload, skipMasterProducts) {
   const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
-  const reload = Boolean(forceReload);
 
   if (reload) {
     invalidateRecordsCache_(user.userId);
   }
 
-  const xtSheet = findSheetByAliases_(ss, ALIASES_XUAT_TRA);
-  const koXtSheet = findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
-  if (xtSheet) {
-    normalizeSheetHeaders_(xtSheet);
-    ensureUserIdColumn_(xtSheet);
-  }
-  if (koXtSheet) {
-    normalizeSheetHeaders_(koXtSheet);
-    ensureUserIdColumn_(koXtSheet);
-  }
+  const parsed = getCachedRecordsAndEvents_(ss, tz, user.userId, true);
+  saveUserDuplicateIndexToCache_(user.userId, buildDuplicateIndexFromRecords_(parsed.records));
+  const categories = getAllCategoriesList_(user.userId, reload);
+  const dayGroups = getUserDayGroups_(ss, user.userId);
 
-  const masterSheet = findMasterTraCuuSheet_(ss);
-  const masterRows = loadMasterTraCuuRows_(masterSheet, reload);
+  let masterProducts = [];
+  let masterInfo = null;
+  let masterWarning = '';
 
-  const masterInfo = masterSheet ? {
-    fileName: SHEET_MASTER_TRACUU,
-    updatedAt: reload ? 'Vừa làm mới Cache 6h' : 'Cache 6h',
-    totalRows: masterRows.length
-  } : null;
-
-  const masterProducts = masterRows.map(item => ({
-    barcode: item.gtin || item.vatTu,
-    name: item.posDesc,
-    category: '', // Không gán UOM làm danh mục riêng của user
-    vatTu: item.vatTu,
-    price: item.price,
-    uom: item.uom,
-    latestHsd: '',
-    returnDays: null,
-    fromMaster: true
-  }));
-
-  const parsed = getCachedRecordsAndEvents_(ss, tz, user.userId, reload);
-  const seenBarcodes = {};
-  masterProducts.forEach(p => {
-    if (p.barcode) seenBarcodes[p.barcode] = p;
-    if (p.vatTu) seenBarcodes[p.vatTu] = p;
-  });
-
-  parsed.records.forEach(rec => {
-    if (!rec.barcode) return;
-    const matchKey = seenBarcodes[rec.barcode] ? rec.barcode : rec.barcode.replace(/^0+/, '');
-    if (seenBarcodes[matchKey]) {
-      seenBarcodes[matchKey].latestHsd = rec.hsdDisplay;
-      seenBarcodes[matchKey].returnDays = rec.returnDays;
-      if (rec.category) seenBarcodes[matchKey].category = rec.category;
-    } else {
-      const fallbackItem = {
-        barcode: rec.barcode,
-        name: rec.name,
-        category: rec.category || '',
-        vatTu: '',
-        price: '',
-        uom: '',
-        latestHsd: rec.hsdDisplay,
-        returnDays: rec.returnDays,
-        fromMaster: false
-      };
-      masterProducts.push(fallbackItem);
-      seenBarcodes[rec.barcode] = fallbackItem;
+  if (!skipMasterProducts) {
+    const masterSheet = findMasterTraCuuSheet_(ss);
+    const masterRows = loadMasterTraCuuRows_(masterSheet, reload);
+    masterInfo = masterSheet ? {
+      fileName: SHEET_MASTER_TRACUU,
+      updatedAt: reload ? 'Vừa làm mới Cache 6h' : 'Cache 6h',
+      totalRows: masterRows.length
+    } : null;
+    if (!masterSheet) {
+      masterWarning = 'Không tìm thấy tab "' + SHEET_MASTER_TRACUU + '".';
     }
-  });
+
+    masterProducts = masterRows.map(item => ({
+      barcode: item.gtin || item.vatTu,
+      name: item.posDesc,
+      category: '',
+      vatTu: item.vatTu,
+      price: item.price,
+      uom: item.uom,
+      latestHsd: '',
+      returnDays: null,
+      fromMaster: true
+    }));
+
+    const seenBarcodes = {};
+    masterProducts.forEach(p => {
+      if (p.barcode) seenBarcodes[p.barcode] = p;
+      if (p.vatTu) seenBarcodes[p.vatTu] = p;
+    });
+
+    parsed.records.forEach(rec => {
+      if (!rec.barcode) return;
+      const matchKey = seenBarcodes[rec.barcode] ? rec.barcode : rec.barcode.replace(/^0+/, '');
+      if (seenBarcodes[matchKey]) {
+        seenBarcodes[matchKey].latestHsd = rec.hsdDisplay;
+        seenBarcodes[matchKey].returnDays = rec.returnDays;
+        if (rec.category) seenBarcodes[matchKey].category = rec.category;
+      } else {
+        const fallbackItem = {
+          barcode: rec.barcode,
+          name: rec.name,
+          category: rec.category || '',
+          vatTu: '',
+          price: '',
+          uom: '',
+          latestHsd: rec.hsdDisplay,
+          returnDays: rec.returnDays,
+          fromMaster: false
+        };
+        masterProducts.push(fallbackItem);
+        seenBarcodes[rec.barcode] = fallbackItem;
+      }
+    });
+  }
 
   return {
     user: user,
     products: masterProducts,
+    masterSkipped: Boolean(skipMasterProducts),
     history: parsed.records.slice().reverse(),
     calendarEvents: parsed.events,
-    categories: getAllCategoriesList_(user.userId, reload),
+    categories: categories,
+    dayGroups: dayGroups,
     masterInfo: masterInfo,
-    masterWarning: masterSheet ? '' : ('Không tìm thấy tab "' + SHEET_MASTER_TRACUU + '".')
+    masterWarning: masterWarning
   };
 }
 
@@ -1188,10 +1549,11 @@ function formatBarcodeCell_(val) {
   return String(val).replace(/[\u00A0\s]+/g, '').trim().replace(/\.0$/, '');
 }
 
-function getSheetSchemaFast_(ss, sheet, defaultHeaders) {
+function getSheetSchemaFast_(ss, sheet, defaultHeaders, isXuatTra) {
   const name = sheet.getName();
+  const isXt = typeof isXuatTra === 'boolean' ? isXuatTra : (normalizeHeaderKey_(name) === normalizeHeaderKey_(SHEET_XUAT_TRA));
   const cache = CacheService.getScriptCache();
-  const cacheKey = 'SCHEMA_V1_' + name;
+  const cacheKey = 'SCHEMA_V2_' + name;
   try {
     const raw = cache.get(cacheKey);
     if (raw) {
@@ -1216,8 +1578,8 @@ function getSheetSchemaFast_(ss, sheet, defaultHeaders) {
     cName: colIdx_(hdr, ['Tên sản phẩm', 'Ten_SP'], 1),
     cCat: colIdx_(hdr, ['Danh mục', 'Danh_Muc'], 2),
     cRetDate: colIdx_(hdr, ['Ngày dự tính', 'Ngay_Xuat_Tra'], 3),
-    cHsd: colIdx_(hdr, ['HSD', 'Hạn sử dụng'], name === SHEET_XUAT_TRA ? 4 : 3),
-    cStatus: colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], name === SHEET_XUAT_TRA ? 5 : 4)
+    cHsd: colIdx_(hdr, ['HSD', 'Hạn sử dụng'], isXt ? 4 : 3),
+    cStatus: colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], isXt ? 5 : 4)
   };
   try {
     cache.put(cacheKey, JSON.stringify(schema), 21600);
@@ -1239,35 +1601,21 @@ function getUserDuplicateIndex_(ss, tz, userId, forceRebuild) {
   }
 
   const parsed = getCachedRecordsAndEvents_(ss, tz, userId, Boolean(forceRebuild));
-  const idx = { xt: {}, koxt: {} };
-  (parsed.records || []).forEach(rec => {
-    const bcClean = formatBarcodeCell_(rec.barcode).replace(/^0+/, '');
-    const hsdDisp = String(rec.hsdDisplay || '').trim();
-    if (!bcClean || !hsdDisp) return;
-    const mapKey = bcClean + '|' + hsdDisp;
-    if (rec.isReturnable) {
-      idx.xt[mapKey] = String(rec.retDisplay || '').trim();
-    } else {
-      idx.koxt[mapKey] = true;
-    }
-  });
-
-  try {
-    const json = JSON.stringify(idx);
-    if (json.length < 90000) cache.put(key, json, 600);
-  } catch (_) {}
+  const idx = buildDuplicateIndexFromRecords_(parsed.records);
+  saveUserDuplicateIndexToCache_(userId, idx);
   return idx;
 }
 
-function updateUserDuplicateIndex_(userId, isReturnable, barcode, hsdDisplay, retDisplay) {
+function updateUserDuplicateIndex_(userId, isReturnable, barcode, hsdDisplay, retDisplay, name) {
   try {
     const cache = CacheService.getScriptCache();
     const key = 'DUP_IDX_V1_' + normalizeUserId_(userId);
     const raw = cache.get(key);
     if (!raw) return;
     const idx = JSON.parse(raw);
-    const bcClean = formatBarcodeCell_(barcode).replace(/^0+/, '');
-    const mapKey = bcClean + '|' + String(hsdDisplay || '').trim();
+    const bcClean = formatBarcodeCell_(barcode).replace(/^0+/, '').toLowerCase();
+    const nameClean = String(name || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+    const mapKey = (bcClean || nameClean) + '|' + String(hsdDisplay || '').trim();
     if (isReturnable) {
       idx.xt[mapKey] = String(retDisplay || '').trim();
     } else {
@@ -1278,201 +1626,396 @@ function updateUserDuplicateIndex_(userId, isReturnable, barcode, hsdDisplay, re
 }
 
 function saveHsdRecord(token, payload) {
-  const user = requireUserSession_(token);
+  const batchRes = saveHsdRecordsBatch(token, [payload]);
+  if (batchRes && Array.isArray(batchRes.results) && batchRes.results.length > 0) {
+    return batchRes.results[0];
+  }
+  return { ok: false, message: 'Không nhận được kết quả lưu từ máy chủ.' };
+}
+
+function saveHsdRecordsBatch(token, payloadsRaw) {
+  const payloads = Array.isArray(payloadsRaw) ? payloadsRaw : [];
+  if (payloads.length === 0) {
+    return { ok: true, results: [] };
+  }
+
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) {
+    throw new Error('AUTH_REQUIRED: Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+  }
+
+  // Gom đọc cache phiên + schema 2 bảng (+ dupIdx nếu có gợi ý userId) trong 1 lần gọi cache.getAll
+  const cache = CacheService.getScriptCache();
+  const firstHintUid = normalizeUserId_(payloads[0] && payloads[0].userIdHint);
+  const prefetchKeys = [
+    'SESSION_' + cleanToken,
+    'SCHEMA_V2_' + SHEET_XUAT_TRA,
+    'SCHEMA_V2_' + SHEET_KO_XUAT_TRA
+  ];
+  if (firstHintUid) {
+    prefetchKeys.push('DUP_IDX_V1_' + firstHintUid);
+  }
+
+  let prefetched = {};
+  try {
+    prefetched = cache.getAll(prefetchKeys) || {};
+  } catch (_) {
+    prefetched = {};
+  }
+
+  let user = null;
+  const cachedSessRaw = prefetched['SESSION_' + cleanToken];
+  if (cachedSessRaw) {
+    try {
+      const parsedSess = JSON.parse(cachedSessRaw);
+      if (parsedSess && (!parsedSess.expiresAt || parsedSess.expiresAt > Date.now())) {
+        parsedSess.userId = normalizeUserId_(parsedSess.userId);
+        user = parsedSess;
+      }
+    } catch (_) {}
+  }
+  if (!user) {
+    user = requireUserSession_(cleanToken);
+  }
+
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(3500)) {
+  if (!lock.tryLock(5000)) {
     throw new Error('Hệ thống đang bận đồng bộ, vui lòng thử lại sau 2 giây.');
   }
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
-
+    const tz = APP_TIMEZONE;
     const now = new Date();
-    const barcode = String(payload.barcode || '').trim();
-    const name = String(payload.name || '').trim();
-    const category = String(payload.category || '').trim();
-    if (!category) {
-      throw new Error('Vui lòng chọn 1 danh mục sản phẩm trước khi lưu.');
-    }
-    const hsdIso = String(payload.hsdIso || '').trim();
-    const hsdDate = parseIsoToDate_(hsdIso);
-    if (!hsdDate) {
-      throw new Error('Hạn sử dụng (hsdIso) không hợp lệ.');
-    }
-
-    const rawReturn = payload.returnDays;
-    const isEmptyReturn = rawReturn === '' || rawReturn === null || rawReturn === undefined;
-    const parsedReturn = isEmptyReturn ? 0 : Number(rawReturn);
-    const hasReturn = !isEmptyReturn && !isNaN(parsedReturn) && parsedReturn > 0;
-
-    const retIso = hasReturn ? addDaysIso_(hsdIso, -parsedReturn) : '';
-    const retDate = hasReturn ? parseIsoToDate_(retIso) : '';
-
-    const hsdDisplay = Utilities.formatDate(hsdDate, tz, 'dd/MM/yyyy');
-    const retDisplay = retDate ? Utilities.formatDate(retDate, tz, 'dd/MM/yyyy') : '';
-
-    if (hasReturn && (!retDate || retIso >= hsdIso)) {
-      return {
-        ok: false,
-        wrongMailDate: true,
-        message: 'Sai ngày báo mail: Ngày dự tính báo mail (' + (retDisplay || retIso || 'trống') + ') phải trước ngày HSD (' + hsdDisplay + ').'
-      };
-    }
-
-    const dupIdx = getUserDuplicateIndex_(ss, tz, user.userId, false);
-    const bcClean = formatBarcodeCell_(barcode).replace(/^0+/, '');
-    const nameClean = String(name || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
-    const mapKey = (bcClean || nameClean) + '|' + hsdDisplay;
-
-    // Kiểm tra trùng CHÉO trên cả 2 bảng (Xuất trả & Ko Xuất trả) theo (Barcode + HSD)
-    const existsInXt = Object.prototype.hasOwnProperty.call(dupIdx.xt, mapKey);
-    const existsInKoXt = Boolean(dupIdx.koxt[mapKey]);
-
-    if (existsInXt) {
-      const existingRetDisp = dupIdx.xt[mapKey];
-      if (!hasReturn) {
-        return {
-          ok: false,
-          wrongMailDate: true,
-          targetSheet: SHEET_XUAT_TRA,
-          message: 'Trùng sản phẩm & khác ngày xuất trả! Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã được lưu ở bảng "Xuất trả" với ngày báo mail ' + (existingRetDisp || '(trống)') + '.'
-        };
-      }
-      if (existingRetDisp === retDisplay) {
-        return {
-          ok: false,
-          duplicate: true,
-          targetSheet: SHEET_XUAT_TRA,
-          message: 'Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ', Ngày báo mail: ' + retDisplay + ') đã được bạn báo trước đó.'
-        };
-      } else {
-        return {
-          ok: false,
-          wrongMailDate: true,
-          targetSheet: SHEET_XUAT_TRA,
-          message: 'Sai ngày xuất trả! Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã được lưu với ngày báo mail ' + (existingRetDisp || '(trống)') + ', khác với ngày vừa nhập (' + retDisplay + ').'
-        };
-      }
-    }
-
-    if (existsInKoXt) {
-      if (hasReturn) {
-        return {
-          ok: false,
-          wrongMailDate: true,
-          targetSheet: SHEET_KO_XUAT_TRA,
-          message: 'Trùng sản phẩm & khác ngày xuất trả! Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã tồn tại ở bảng "Ko Xuất trả" (không có ngày xuất trả).'
-        };
-      }
-      return {
-        ok: false,
-        duplicate: true,
-        targetSheet: SHEET_KO_XUAT_TRA,
-        message: 'Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã được bạn báo trước đó.'
-      };
-    }
-
-    let targetSheet;
-    let recordId;
-
-    if (hasReturn) {
-      targetSheet = ss.getSheetByName(SHEET_XUAT_TRA) || getOrCreateSheet_(ss, SHEET_XUAT_TRA, ALIASES_XUAT_TRA, HEADERS_XUAT_TRA);
-      const schema = getSheetSchemaFast_(ss, targetSheet, HEADERS_XUAT_TRA);
-      const nextRow = targetSheet.getLastRow() + 1;
-      recordId = 'XT_' + nextRow;
-      const statusMerged = formatMergedReturnStatus_('', '');
-      const numCols = Math.max(schema.lastCol, schema.uCol + 1, 7);
-      const xtRow = new Array(numCols).fill('');
-      xtRow[0] = barcode;
-      xtRow[1] = name;
-      xtRow[2] = category;
-      xtRow[3] = retDate;
-      xtRow[4] = hsdDate;
-      xtRow[5] = statusMerged;
-      xtRow[schema.uCol] = user.userId;
-
-      targetSheet.getRange(nextRow, 1, 1, numCols).setValues([xtRow]);
-    } else {
-      targetSheet = ss.getSheetByName(SHEET_KO_XUAT_TRA) || getOrCreateSheet_(ss, SHEET_KO_XUAT_TRA, ALIASES_KO_XUAT_TRA, HEADERS_KO_XUAT_TRA);
-      const schema = getSheetSchemaFast_(ss, targetSheet, HEADERS_KO_XUAT_TRA);
-      const nextRow = targetSheet.getLastRow() + 1;
-      recordId = 'KOXT_' + nextRow;
-      const numCols = Math.max(schema.lastCol, schema.uCol + 1, 6);
-      const koXtRow = new Array(numCols).fill('');
-      koXtRow[0] = barcode;
-      koXtRow[1] = name;
-      koXtRow[2] = category;
-      koXtRow[3] = hsdDate;
-      koXtRow[4] = '';
-      koXtRow[schema.uCol] = user.userId;
-
-      targetSheet.getRange(nextRow, 1, 1, numCols).setValues([koXtRow]);
-    }
-
-    updateUserDuplicateIndex_(user.userId, hasReturn, barcode, hsdDisplay, retDisplay);
-    invalidateRecordsCache_(user.userId);
     const createdAt = Utilities.formatDate(now, tz, 'dd/MM/yyyy HH:mm');
 
-    const createdEvents = [];
-    if (hasReturn) {
-      createdEvents.push({
-        eventId: recordId + '__green',
-        recordId: recordId,
-        barcode: barcode,
-        name: name,
-        category: category,
-        type: 'green',
-        dateIso: retIso,
-        dateDisplay: retDisplay,
-        hsdIso: hsdIso,
-        hsdDisplay: hsdDisplay,
-        hsdShort: hsdDisplay.slice(0, 5),
-        retDisplay: retDisplay,
-        returnDays: parsedReturn,
-        note: '',
-        status: '',
-        createdAt: createdAt
-      });
+    // Lấy chỉ mục chống trùng từ prefetch (nếu khớp đúng userId đã xác thực) hoặc từ cache/sheet
+    let dupIdx = null;
+    if (firstHintUid && firstHintUid === user.userId) {
+      const prefDupRaw = prefetched['DUP_IDX_V1_' + user.userId];
+      if (prefDupRaw) {
+        try {
+          const parsedDup = JSON.parse(prefDupRaw);
+          if (parsedDup && typeof parsedDup === 'object' && parsedDup.xt && parsedDup.koxt) {
+            dupIdx = parsedDup;
+          }
+        } catch (_) {}
+      }
     }
-    createdEvents.push({
-      eventId: recordId + '__red',
-      recordId: recordId,
-      barcode: barcode,
-      name: name,
-      category: category,
-      type: 'red',
-      dateIso: hsdIso,
-      dateDisplay: hsdDisplay,
-      hsdIso: hsdIso,
-      hsdDisplay: hsdDisplay,
-      hsdShort: hsdDisplay.slice(0, 5),
-      retDisplay: retDisplay,
-      returnDays: hasReturn ? parsedReturn : 0,
-      note: '',
-      status: '',
-      createdAt: createdAt
-    });
+    if (!dupIdx) {
+      dupIdx = getUserDuplicateIndex_(ss, tz, user.userId, false);
+    }
 
-    return {
-      ok: true,
-      targetSheet: targetSheet.getName(),
-      record: {
-        id: recordId,
-        barcode: barcode,
-        name: name,
-        category: category,
-        hsdDisplay: hsdDisplay,
-        returnDays: hasReturn ? parsedReturn : null,
-        retDisplay: retDisplay,
-        createdAt: createdAt,
-        isReturnable: hasReturn,
-        targetSheet: targetSheet.getName(),
-        greenStatus: '',
-        redStatus: '',
-        rawStatusText: hasReturn ? formatMergedReturnStatus_('', '') : ''
-      },
-      calendarEvents: createdEvents
-    };
+    const results = new Array(payloads.length);
+    const xtItems = [];
+    const koXtItems = [];
+
+    for (let i = 0; i < payloads.length; i++) {
+      const payload = payloads[i] || {};
+      const barcode = formatBarcodeCell_(payload.barcode);
+      const name = String(payload.name || '').trim();
+      const category = String(payload.category || '').trim();
+      if (!category) {
+        results[i] = { ok: false, message: 'Vui lòng chọn 1 danh mục sản phẩm trước khi lưu.' };
+        continue;
+      }
+
+      const hsdIso = String(payload.hsdIso || '').trim();
+      const hsdDate = parseIsoToDate_(hsdIso);
+      if (!hsdDate) {
+        results[i] = { ok: false, message: 'Hạn sử dụng (hsdIso) không hợp lệ.' };
+        continue;
+      }
+
+      const rawReturn = payload.returnDays;
+      const isEmptyReturn = rawReturn === '' || rawReturn === null || rawReturn === undefined;
+      const parsedReturn = isEmptyReturn ? 0 : Number(rawReturn);
+      const hasReturn = !isEmptyReturn && !isNaN(parsedReturn) && parsedReturn > 0;
+
+      const retIso = hasReturn ? addDaysIso_(hsdIso, -parsedReturn) : '';
+      const retDate = hasReturn ? parseIsoToDate_(retIso) : '';
+
+      const hsdDisplay = Utilities.formatDate(hsdDate, tz, 'dd/MM/yyyy');
+      const retDisplay = retDate ? Utilities.formatDate(retDate, tz, 'dd/MM/yyyy') : '';
+
+      if (hasReturn && (!retDate || retIso >= hsdIso)) {
+        results[i] = {
+          ok: false,
+          wrongMailDate: true,
+          message: 'Sai ngày báo mail: Ngày dự tính báo mail (' + (retDisplay || retIso || 'trống') + ') phải trước ngày HSD (' + hsdDisplay + ').'
+        };
+        continue;
+      }
+
+      const bcClean = barcode.replace(/^0+/, '').toLowerCase();
+      const nameClean = String(name || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+      const mapKey = (bcClean || nameClean) + '|' + hsdDisplay;
+
+      const existsInXt = Object.prototype.hasOwnProperty.call(dupIdx.xt, mapKey);
+      const existsInKoXt = Boolean(dupIdx.koxt[mapKey]);
+
+      if (existsInXt) {
+        const existingRetDisp = dupIdx.xt[mapKey];
+        if (!hasReturn) {
+          results[i] = {
+            ok: false,
+            wrongMailDate: true,
+            targetSheet: SHEET_XUAT_TRA,
+            message: 'Trùng sản phẩm & khác ngày xuất trả! Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã được lưu ở bảng "Xuất trả" với ngày báo mail ' + (existingRetDisp || '(trống)') + '.'
+          };
+        } else if (existingRetDisp === retDisplay) {
+          results[i] = {
+            ok: false,
+            duplicate: true,
+            targetSheet: SHEET_XUAT_TRA,
+            message: 'Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ', Ngày báo mail: ' + retDisplay + ') đã được bạn báo trước đó.'
+          };
+        } else {
+          results[i] = {
+            ok: false,
+            wrongMailDate: true,
+            targetSheet: SHEET_XUAT_TRA,
+            message: 'Sai ngày xuất trả! Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã được lưu với ngày báo mail ' + (existingRetDisp || '(trống)') + ', khác với ngày vừa nhập (' + retDisplay + ').'
+          };
+        }
+        continue;
+      }
+
+      if (existsInKoXt) {
+        if (hasReturn) {
+          results[i] = {
+            ok: false,
+            wrongMailDate: true,
+            targetSheet: SHEET_KO_XUAT_TRA,
+            message: 'Trùng sản phẩm & khác ngày xuất trả! Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã tồn tại ở bảng "Ko Xuất trả" (không có ngày xuất trả).'
+          };
+        } else {
+          results[i] = {
+            ok: false,
+            duplicate: true,
+            targetSheet: SHEET_KO_XUAT_TRA,
+            message: 'Sản phẩm "' + name + '" (Mã: ' + barcode + ', HSD: ' + hsdDisplay + ') đã được bạn báo trước đó.'
+          };
+        }
+        continue;
+      }
+
+      // Đánh dấu ngay trong dupIdx để chặn trùng ngay cả giữa các mã trong cùng 1 batch
+      if (hasReturn) {
+        dupIdx.xt[mapKey] = retDisplay;
+        xtItems.push({
+          idx: i,
+          barcode: barcode,
+          name: name,
+          category: category,
+          hsdIso: hsdIso,
+          hsdDate: hsdDate,
+          hsdDisplay: hsdDisplay,
+          retIso: retIso,
+          retDate: retDate,
+          retDisplay: retDisplay,
+          parsedReturn: parsedReturn
+        });
+      } else {
+        dupIdx.koxt[mapKey] = true;
+        koXtItems.push({
+          idx: i,
+          barcode: barcode,
+          name: name,
+          category: category,
+          hsdIso: hsdIso,
+          hsdDate: hsdDate,
+          hsdDisplay: hsdDisplay
+        });
+      }
+    }
+
+    let wroteAny = false;
+
+    // Ghi toàn bộ dòng Xuất trả trong 1 lần gọi Sheets API
+    if (xtItems.length > 0) {
+      const targetSheet = ss.getSheetByName(SHEET_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_XUAT_TRA) || getOrCreateSheet_(ss, SHEET_XUAT_TRA, ALIASES_XUAT_TRA, HEADERS_XUAT_TRA);
+      let schema = null;
+      if (targetSheet.getName() === SHEET_XUAT_TRA && prefetched['SCHEMA_V2_' + SHEET_XUAT_TRA]) {
+        try { schema = JSON.parse(prefetched['SCHEMA_V2_' + SHEET_XUAT_TRA]); } catch (_) {}
+      }
+      if (!schema || typeof schema.uCol !== 'number' || schema.uCol < 0) {
+        schema = getSheetSchemaFast_(ss, targetSheet, HEADERS_XUAT_TRA, true);
+      }
+
+      const startRow = targetSheet.getLastRow() + 1;
+      const numCols = Math.max(schema.lastCol, schema.uCol + 1, 7);
+      const statusMerged = formatMergedReturnStatus_('', '');
+      const rowsValues = [];
+      const rowsFormats = [];
+
+      for (let k = 0; k < xtItems.length; k++) {
+        const it = xtItems[k];
+        const rowNum = startRow + k;
+        const recordId = 'XT_' + rowNum;
+        const xtRow = new Array(numCols).fill('');
+        const xtFormats = new Array(numCols).fill('@');
+        xtRow[schema.cBc] = it.barcode;
+        xtRow[schema.cName] = it.name;
+        xtRow[schema.cCat] = it.category;
+        xtRow[schema.cRetDate] = it.retDate;
+        xtRow[schema.cHsd] = it.hsdDate;
+        xtRow[schema.cStatus] = statusMerged;
+        xtRow[schema.uCol] = user.userId;
+        xtFormats[schema.cRetDate] = 'dd/mm/yyyy';
+        xtFormats[schema.cHsd] = 'dd/mm/yyyy';
+        rowsValues.push(xtRow);
+        rowsFormats.push(xtFormats);
+
+        results[it.idx] = {
+          ok: true,
+          targetSheet: targetSheet.getName(),
+          record: {
+            id: recordId,
+            barcode: it.barcode,
+            name: it.name,
+            category: it.category,
+            hsdDisplay: it.hsdDisplay,
+            returnDays: it.parsedReturn,
+            retDisplay: it.retDisplay,
+            createdAt: createdAt,
+            isReturnable: true,
+            targetSheet: targetSheet.getName(),
+            greenStatus: '',
+            redStatus: '',
+            rawStatusText: statusMerged
+          },
+          calendarEvents: [
+            {
+              eventId: recordId + '__green',
+              recordId: recordId,
+              barcode: it.barcode,
+              name: it.name,
+              category: it.category,
+              type: 'green',
+              dateIso: it.retIso,
+              dateDisplay: it.retDisplay,
+              hsdIso: it.hsdIso,
+              hsdDisplay: it.hsdDisplay,
+              hsdShort: it.hsdDisplay.slice(0, 5),
+              retDisplay: it.retDisplay,
+              returnDays: it.parsedReturn,
+              note: '',
+              status: '',
+              createdAt: createdAt
+            },
+            {
+              eventId: recordId + '__red',
+              recordId: recordId,
+              barcode: it.barcode,
+              name: it.name,
+              category: it.category,
+              type: 'red',
+              dateIso: it.hsdIso,
+              dateDisplay: it.hsdDisplay,
+              hsdIso: it.hsdIso,
+              hsdDisplay: it.hsdDisplay,
+              hsdShort: it.hsdDisplay.slice(0, 5),
+              retDisplay: it.retDisplay,
+              returnDays: it.parsedReturn,
+              note: '',
+              status: '',
+              createdAt: createdAt
+            }
+          ]
+        };
+      }
+
+      targetSheet.getRange(startRow, 1, rowsValues.length, numCols)
+        .setNumberFormats(rowsFormats)
+        .setValues(rowsValues);
+      wroteAny = true;
+    }
+
+    // Ghi toàn bộ dòng Ko Xuất trả trong 1 lần gọi Sheets API
+    if (koXtItems.length > 0) {
+      const targetSheet = ss.getSheetByName(SHEET_KO_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA) || getOrCreateSheet_(ss, SHEET_KO_XUAT_TRA, ALIASES_KO_XUAT_TRA, HEADERS_KO_XUAT_TRA);
+      let schema = null;
+      if (targetSheet.getName() === SHEET_KO_XUAT_TRA && prefetched['SCHEMA_V2_' + SHEET_KO_XUAT_TRA]) {
+        try { schema = JSON.parse(prefetched['SCHEMA_V2_' + SHEET_KO_XUAT_TRA]); } catch (_) {}
+      }
+      if (!schema || typeof schema.uCol !== 'number' || schema.uCol < 0) {
+        schema = getSheetSchemaFast_(ss, targetSheet, HEADERS_KO_XUAT_TRA, false);
+      }
+
+      const startRow = targetSheet.getLastRow() + 1;
+      const numCols = Math.max(schema.lastCol, schema.uCol + 1, 6);
+      const rowsValues = [];
+      const rowsFormats = [];
+
+      for (let k = 0; k < koXtItems.length; k++) {
+        const it = koXtItems[k];
+        const rowNum = startRow + k;
+        const recordId = 'KOXT_' + rowNum;
+        const koXtRow = new Array(numCols).fill('');
+        const koXtFormats = new Array(numCols).fill('@');
+        koXtRow[schema.cBc] = it.barcode;
+        koXtRow[schema.cName] = it.name;
+        koXtRow[schema.cCat] = it.category;
+        koXtRow[schema.cHsd] = it.hsdDate;
+        koXtRow[schema.cStatus] = '';
+        koXtRow[schema.uCol] = user.userId;
+        koXtFormats[schema.cHsd] = 'dd/mm/yyyy';
+        rowsValues.push(koXtRow);
+        rowsFormats.push(koXtFormats);
+
+        results[it.idx] = {
+          ok: true,
+          targetSheet: targetSheet.getName(),
+          record: {
+            id: recordId,
+            barcode: it.barcode,
+            name: it.name,
+            category: it.category,
+            hsdDisplay: it.hsdDisplay,
+            returnDays: null,
+            retDisplay: '',
+            createdAt: createdAt,
+            isReturnable: false,
+            targetSheet: targetSheet.getName(),
+            greenStatus: '',
+            redStatus: '',
+            rawStatusText: ''
+          },
+          calendarEvents: [
+            {
+              eventId: recordId + '__red',
+              recordId: recordId,
+              barcode: it.barcode,
+              name: it.name,
+              category: it.category,
+              type: 'red',
+              dateIso: it.hsdIso,
+              dateDisplay: it.hsdDisplay,
+              hsdIso: it.hsdIso,
+              hsdDisplay: it.hsdDisplay,
+              hsdShort: it.hsdDisplay.slice(0, 5),
+              retDisplay: '',
+              returnDays: 0,
+              note: '',
+              status: '',
+              createdAt: createdAt
+            }
+          ]
+        };
+      }
+
+      targetSheet.getRange(startRow, 1, rowsValues.length, numCols)
+        .setNumberFormats(rowsFormats)
+        .setValues(rowsValues);
+      wroteAny = true;
+    }
+
+    if (wroteAny) {
+      saveUserDuplicateIndexToCache_(user.userId, dupIdx);
+      invalidateRecordsOnlyCache_(user.userId);
+    }
+
+    return { ok: true, results: results };
   } finally {
     lock.releaseLock();
   }
@@ -1520,10 +2063,16 @@ function updateEventStatus(token, recordId, eventType, newStatus, meta) {
         if (rowBelongsToUser_(rowOwner, user.userId)) {
           const hdr = xtSheet.getRange(1, 1, 1, xtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
           const cBc = colIdx_(hdr, ['Barcode'], 0);
+          const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 4);
           const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 5);
-          const rowBc = formatBarcodeCell_(xtSheet.getRange(rowIdx, cBc + 1).getValue());
-          if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
-            const curRaw = xtSheet.getRange(rowIdx, cStatus + 1).getValue();
+          const rowVals = xtSheet.getRange(rowIdx, 1, 1, xtSheet.getLastColumn()).getValues()[0];
+          const rowBc = formatBarcodeCell_(rowVals[cBc]);
+          const rowHsdIso = parseSheetDateToIso_(rowVals[cHsd], tz);
+          const rowHsdDisp = rowHsdIso ? formatIsoToDisplay_(rowHsdIso) : '';
+          const bcOk = !info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode);
+          const hsdOk = !info.hsdDisplay || !rowHsdDisp || rowHsdDisp === String(info.hsdDisplay).trim();
+          if (bcOk && hsdOk) {
+            const curRaw = rowVals[cStatus];
             const parsedSt = parseMergedReturnStatus_(curRaw);
             if (eventType === 'green') parsedSt.green = newStatus;
             else parsedSt.red = newStatus;
@@ -1540,9 +2089,15 @@ function updateEventStatus(token, recordId, eventType, newStatus, meta) {
         if (rowBelongsToUser_(rowOwner, user.userId)) {
           const hdr = koXtSheet.getRange(1, 1, 1, koXtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
           const cBc = colIdx_(hdr, ['Barcode'], 0);
+          const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 3);
           const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 4);
-          const rowBc = formatBarcodeCell_(koXtSheet.getRange(rowIdx, cBc + 1).getValue());
-          if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
+          const rowVals = koXtSheet.getRange(rowIdx, 1, 1, koXtSheet.getLastColumn()).getValues()[0];
+          const rowBc = formatBarcodeCell_(rowVals[cBc]);
+          const rowHsdIso = parseSheetDateToIso_(rowVals[cHsd], tz);
+          const rowHsdDisp = rowHsdIso ? formatIsoToDisplay_(rowHsdIso) : '';
+          const bcOk = !info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode);
+          const hsdOk = !info.hsdDisplay || !rowHsdDisp || rowHsdDisp === String(info.hsdDisplay).trim();
+          if (bcOk && hsdOk) {
             koXtSheet.getRange(rowIdx, cStatus + 1).setValue(statusCodeToLabel_(newStatus));
             updated = true;
           }
@@ -1550,53 +2105,40 @@ function updateEventStatus(token, recordId, eventType, newStatus, meta) {
       }
     }
 
-    if (!updated && info.barcode) {
+    if (!updated && (info.barcode || info.name)) {
       const targetBc = formatBarcodeCell_(info.barcode);
+      const targetName = String(info.name || '').normalize('NFC').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
       const targetHsd = String(info.hsdDisplay || '').trim();
+      const searchOrder = prefix === 'KOXT' ? ['KOXT', 'XT'] : ['XT', 'KOXT'];
 
-      const xtSheet = findSheetByAliases_(ss, ALIASES_XUAT_TRA);
-      if (xtSheet && xtSheet.getLastRow() > 1) {
-        const uCol = ensureUserIdColumn_(xtSheet);
-        const vals = xtSheet.getDataRange().getValues();
-        const hdr = vals[0].map(h => String(h).trim());
+      for (let sIdx = 0; sIdx < searchOrder.length && !updated; sIdx++) {
+        const isXt = searchOrder[sIdx] === 'XT';
+        const sh = findSheetByAliases_(ss, isXt ? ALIASES_XUAT_TRA : ALIASES_KO_XUAT_TRA);
+        if (!sh || sh.getLastRow() <= 1) continue;
+        const uCol = ensureUserIdColumn_(sh);
+        const vals = sh.getDataRange().getValues();
+        const hdr = vals[0].map(h => String(h || '').trim());
         const cBc = colIdx_(hdr, ['Barcode'], 0);
-        const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 4);
-        const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 5);
-        for (let i = vals.length - 1; i >= 1; i--) {
+        const cName = colIdx_(hdr, ['Tên sản phẩm', 'Ten_SP'], 1);
+        const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], isXt ? 4 : 3);
+        const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], isXt ? 5 : 4);
+        for (let i = 1; i < vals.length; i++) {
           if (!rowBelongsToUser_(vals[i][uCol], user.userId)) continue;
           const rBc = formatBarcodeCell_(vals[i][cBc]);
+          const rName = String(vals[i][cName] || '').normalize('NFC').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
           const rHsdIso = parseSheetDateToIso_(vals[i][cHsd], tz);
           const rHsdDisp = rHsdIso ? formatIsoToDisplay_(rHsdIso) : '';
-          if (barcodesMatch_(rBc, targetBc) && (!targetHsd || rHsdDisp === targetHsd)) {
-            const parsedSt = parseMergedReturnStatus_(vals[i][cStatus]);
-            if (eventType === 'green') parsedSt.green = newStatus;
-            else parsedSt.red = newStatus;
-            xtSheet.getRange(i + 1, cStatus + 1).setValue(formatMergedReturnStatus_(parsedSt.green, parsedSt.red));
-            updated = true;
-            break;
-          }
-        }
-      }
-
-      if (!updated) {
-        const koXtSheet = findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
-        if (koXtSheet && koXtSheet.getLastRow() > 1) {
-          const uCol = ensureUserIdColumn_(koXtSheet);
-          const vals = koXtSheet.getDataRange().getValues();
-          const hdr = vals[0].map(h => String(h).trim());
-          const cBc = colIdx_(hdr, ['Barcode'], 0);
-          const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 3);
-          const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 4);
-          for (let i = vals.length - 1; i >= 1; i--) {
-            if (!rowBelongsToUser_(vals[i][uCol], user.userId)) continue;
-            const rBc = formatBarcodeCell_(vals[i][cBc]);
-            const rHsdIso = parseSheetDateToIso_(vals[i][cHsd], tz);
-            const rHsdDisp = rHsdIso ? formatIsoToDisplay_(rHsdIso) : '';
-            if (barcodesMatch_(rBc, targetBc) && (!targetHsd || rHsdDisp === targetHsd)) {
-              koXtSheet.getRange(i + 1, cStatus + 1).setValue(statusCodeToLabel_(newStatus));
-              updated = true;
-              break;
+          const prodMatch = targetBc ? barcodesMatch_(rBc, targetBc) : (targetName && rName === targetName);
+          if (prodMatch && (!targetHsd || rHsdDisp === targetHsd)) {
+            if (isXt) {
+              const parsedSt = parseMergedReturnStatus_(vals[i][cStatus]);
+              if (eventType === 'green') parsedSt.green = newStatus;
+              else parsedSt.red = newStatus;
+              sh.getRange(i + 1, cStatus + 1).setValue(formatMergedReturnStatus_(parsedSt.green, parsedSt.red));
+            } else {
+              sh.getRange(i + 1, cStatus + 1).setValue(statusCodeToLabel_(newStatus));
             }
+            updated = true;
           }
         }
       }
@@ -1639,8 +2181,14 @@ function deleteHsdRecord(token, recordId, meta) {
         if (rowBelongsToUser_(rowOwner, user.userId)) {
           const hdr = xtSheet.getRange(1, 1, 1, xtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
           const cBc = colIdx_(hdr, ['Barcode'], 0);
-          const rowBc = formatBarcodeCell_(xtSheet.getRange(rowIdx, cBc + 1).getValue());
-          if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
+          const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 4);
+          const rowVals = xtSheet.getRange(rowIdx, 1, 1, xtSheet.getLastColumn()).getValues()[0];
+          const rowBc = formatBarcodeCell_(rowVals[cBc]);
+          const rowHsdIso = parseSheetDateToIso_(rowVals[cHsd], tz);
+          const rowHsdDisp = rowHsdIso ? formatIsoToDisplay_(rowHsdIso) : '';
+          const bcOk = !info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode);
+          const hsdOk = !info.hsdDisplay || !rowHsdDisp || rowHsdDisp === String(info.hsdDisplay).trim();
+          if (bcOk && hsdOk) {
             xtSheet.deleteRow(rowIdx);
             deletedAny = true;
           }
@@ -1654,8 +2202,14 @@ function deleteHsdRecord(token, recordId, meta) {
         if (rowBelongsToUser_(rowOwner, user.userId)) {
           const hdr = koXtSheet.getRange(1, 1, 1, koXtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
           const cBc = colIdx_(hdr, ['Barcode'], 0);
-          const rowBc = formatBarcodeCell_(koXtSheet.getRange(rowIdx, cBc + 1).getValue());
-          if (!info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode)) {
+          const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 3);
+          const rowVals = koXtSheet.getRange(rowIdx, 1, 1, koXtSheet.getLastColumn()).getValues()[0];
+          const rowBc = formatBarcodeCell_(rowVals[cBc]);
+          const rowHsdIso = parseSheetDateToIso_(rowVals[cHsd], tz);
+          const rowHsdDisp = rowHsdIso ? formatIsoToDisplay_(rowHsdIso) : '';
+          const bcOk = !info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode);
+          const hsdOk = !info.hsdDisplay || !rowHsdDisp || rowHsdDisp === String(info.hsdDisplay).trim();
+          if (bcOk && hsdOk) {
             koXtSheet.deleteRow(rowIdx);
             deletedAny = true;
           }
@@ -1667,18 +2221,21 @@ function deleteHsdRecord(token, recordId, meta) {
       const targetBc = formatBarcodeCell_(info.barcode);
       const targetHsd = String(info.hsdDisplay || '').trim();
       const targetSheets = [
-        { sh: findSheetByAliases_(ss, ALIASES_XUAT_TRA), hsdCol: 4 },
-        { sh: findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA), hsdCol: 3 }
+        { sh: findSheetByAliases_(ss, ALIASES_XUAT_TRA), hsdFallback: 4 },
+        { sh: findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA), hsdFallback: 3 }
       ];
       for (let t = 0; t < targetSheets.length && !deletedAny; t++) {
         const sh = targetSheets[t].sh;
         if (!sh || sh.getLastRow() <= 1) continue;
         const uCol = ensureUserIdColumn_(sh);
         const vals = sh.getDataRange().getValues();
+        const hdr = vals[0].map(h => String(h || '').trim());
+        const cBc = colIdx_(hdr, ['Barcode', 'Ma_Vach', 'Mã vạch'], 0);
+        const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], targetSheets[t].hsdFallback);
         for (let i = vals.length - 1; i >= 1; i--) {
           if (!rowBelongsToUser_(vals[i][uCol], user.userId)) continue;
-          const rBc = formatBarcodeCell_(vals[i][0]);
-          const rHsdIso = parseSheetDateToIso_(vals[i][targetSheets[t].hsdCol], tz);
+          const rBc = formatBarcodeCell_(vals[i][cBc]);
+          const rHsdIso = parseSheetDateToIso_(vals[i][cHsd], tz);
           const rHsdDisp = rHsdIso ? formatIsoToDisplay_(rHsdIso) : '';
           if (barcodesMatch_(rBc, targetBc) && (!targetHsd || rHsdDisp === targetHsd)) {
             sh.deleteRow(i + 1);
@@ -1866,29 +2423,34 @@ function statusCodeToLabel_(code) {
 }
 
 function formatMergedReturnStatus_(greenCode, redCode) {
-  const gText = statusCodeToLabel_(greenCode) || 'Chưa xử lý';
+  const gText = greenCode === 'bao_date' ? 'Báo mail' : (statusCodeToLabel_(greenCode) || 'Chưa xử lý');
   const rText = statusCodeToLabel_(redCode) || 'Chưa xử lý';
   return 'Trả: ' + gText + ' | HSD: ' + rText;
 }
 
 function parseMergedReturnStatus_(rawVal) {
-  const s = String(rawVal || '').trim();
+  const s = String(rawVal || '').normalize('NFC').trim();
   if (!s) return { green: '', red: '' };
   if (s.indexOf('|') !== -1) {
     const parts = s.split('|');
-    const gPart = (parts[0] || '').replace(/^trả\s*:/i, '').trim();
-    const rPart = (parts[1] || '').replace(/^hsd\s*:/i, '').trim();
+    const gPart = String(parts[0] || '').trim().replace(/^(?:trả|tra)\s*:/i, '').trim();
+    const rPart = String(parts[1] || '').trim().replace(/^hsd\s*:/i, '').trim();
     return {
       green: normalizeStatusCode_(gPart),
       red: normalizeStatusCode_(rPart)
     };
   }
-  const single = normalizeStatusCode_(s);
+  if (/^hsd\s*:/i.test(s)) {
+    const rOnly = s.replace(/^hsd\s*:/i, '').trim();
+    return { green: '', red: normalizeStatusCode_(rOnly) };
+  }
+  const gOnly = s.replace(/^(?:trả|tra)\s*:/i, '').trim();
+  const single = normalizeStatusCode_(gOnly);
   return { green: single, red: '' };
 }
 
 function normalizeStatusCode_(val) {
-  const s = String(val || '').trim().toLowerCase();
+  const s = String(val || '').normalize('NFC').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
   if (s === 'bao_date' || s === 'báo date' || s === 'bao date' || s === 'báo mail' || s === 'bao mail') return 'bao_date';
   if (s === 'het' || s === 'hết') return 'het';
   return '';
@@ -1924,7 +2486,7 @@ function syncAndroidCalendarEvents_(ss, tz, userId) {
   let syncedCount = 0;
 
   parsed.events.forEach(ev => {
-    if (ev.status === 'het') return;
+    if (ev.status === 'het' || (ev.type === 'green' && ev.status === 'bao_date')) return;
     const p = String(ev.dateIso || '').split('-').map(Number);
     if (p.length !== 3) return;
 
@@ -2068,14 +2630,17 @@ function doPost(e) {
       getInitialData: getInitialData,
       warmUpMasterTraCuuCache: warmUpMasterTraCuuCache,
       lookupBarcodeInMaster: lookupBarcodeInMaster,
+      addProductToMaster: addProductToMaster,
       saveHsdRecord: saveHsdRecord,
+      saveHsdRecordsBatch: saveHsdRecordsBatch,
       syncCalendarAndRemindersInBackground: syncCalendarAndRemindersInBackground,
       updateEventStatus: updateEventStatus,
       deleteHsdRecord: deleteHsdRecord,
       addCustomCategory: addCustomCategory,
       copyDefaultCategoriesForUser: copyDefaultCategoriesForUser,
       updateCustomCategory: updateCustomCategory,
-      deleteCustomCategory: deleteCustomCategory
+      deleteCustomCategory: deleteCustomCategory,
+      saveDayProductGroups: saveDayProductGroups
     };
 
     if (!allowed[action]) {
