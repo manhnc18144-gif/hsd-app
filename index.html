@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v26)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v27)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -278,7 +278,10 @@
           </div>
           <div class="flex items-center gap-2">
             <button id="btnErrorRescan" type="button" class="flex-1 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold py-2 rounded-lg transition">Chụp lại</button>
-            <button id="btnErrorEdit" type="button" class="flex-1 bg-white hover:bg-rose-100 text-rose-700 border border-rose-300 text-xs font-semibold py-2 rounded-lg transition">Sửa mã</button>
+            <button id="btnErrorAddMaster" type="button" class="flex-1 bg-[#1a73e8] hover:bg-[#1557b0] text-white text-xs font-semibold py-2 rounded-lg transition inline-flex items-center justify-center gap-1.5 shadow-xs">
+              <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i>
+              <span>Thêm Barcode</span>
+            </button>
           </div>
         </div>
       </section>
@@ -610,6 +613,87 @@
       </div>
     </div>
 
+    <!-- Modal Thêm Barcode mới vào Master_TraCuu -->
+    <div id="addMasterBarcodeModal" class="hidden fixed inset-0 bg-slate-900/65 backdrop-blur-[1px] z-50 flex items-end sm:items-center justify-center p-3 overflow-y-auto">
+      <div class="bg-white w-full max-w-[420px] rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[88dvh] flex flex-col">
+        <div class="bg-blue-50 border-b border-blue-100 px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-9 h-9 rounded-xl bg-[#1a73e8] text-white flex items-center justify-center shrink-0">
+              <i data-lucide="package-plus" class="w-5 h-5"></i>
+            </div>
+            <div class="min-w-0">
+              <h2 class="text-sm font-bold text-slate-900 truncate">Thêm Barcode mới</h2>
+              <p class="text-[11px] text-slate-600 truncate">Lưu vào tab Master_TraCuu (dùng chung)</p>
+            </div>
+          </div>
+          <button id="btnCloseAddMasterModal" type="button" class="p-1.5 rounded-full text-slate-500 hover:bg-blue-100 transition">
+            <i data-lucide="x" class="w-5 h-5"></i>
+          </button>
+        </div>
+
+        <form id="addMasterBarcodeForm" class="p-4 space-y-3 overflow-y-auto flex-1" novalidate>
+          <div class="space-y-1">
+            <label for="masterGtinInput" class="text-xs font-bold text-slate-800">
+              Barcode <span class="font-mono font-normal text-slate-500">(GTIN)</span> <span class="text-rose-500">*</span>
+            </label>
+            <input id="masterGtinInput" type="text" inputmode="numeric" autocomplete="off" placeholder="Nhập hoặc chỉnh sửa số Barcode..."
+              class="w-full px-3 py-2.5 text-sm font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+          </div>
+
+          <div class="space-y-1">
+            <label for="masterPosDescInput" class="text-xs font-bold text-slate-800">
+              Tên sản phẩm <span class="font-normal text-slate-500">(POS Article description)</span> <span class="text-rose-500">*</span>
+            </label>
+            <input id="masterPosDescInput" type="text" autocomplete="off" placeholder="VD: VINAMILK Sữa tươi tiệt trùng 1L..."
+              class="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+          </div>
+
+          <div class="space-y-1">
+            <label for="masterVatTuInput" class="text-xs font-semibold text-slate-700">
+              Vật tư <span class="font-normal text-slate-400">(có thể bỏ trống)</span>
+            </label>
+            <input id="masterVatTuInput" type="text" autocomplete="off" placeholder="Mã vật tư (nếu có)..."
+              class="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+          </div>
+
+          <div class="grid grid-cols-12 gap-2.5">
+            <div class="col-span-7 space-y-1">
+              <label for="masterPriceInput" class="text-xs font-semibold text-slate-700 block truncate">
+                Normal selling price <span class="font-normal text-slate-400">(tuỳ chọn)</span>
+              </label>
+              <input id="masterPriceInput" type="text" inputmode="numeric" autocomplete="off" placeholder="VD: 25000"
+                class="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+            </div>
+            <div class="col-span-5 space-y-1">
+              <label for="masterUomInput" class="text-xs font-semibold text-slate-700 block truncate">
+                UOM <span class="font-normal text-slate-400">(tuỳ chọn)</span>
+              </label>
+              <input id="masterUomInput" type="text" autocomplete="off" placeholder="VD: EA, BOX"
+                class="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1a73e8] focus:bg-white transition" />
+            </div>
+          </div>
+
+          <div id="addMasterErrorBox" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs px-3 py-2.5 rounded-xl space-y-2">
+            <div class="flex items-start gap-2">
+              <i data-lucide="alert-circle" class="w-4 h-4 shrink-0 mt-0.5"></i>
+              <span id="addMasterErrorText" class="leading-snug"></span>
+            </div>
+            <button id="btnUseExistingMasterProd" type="button" class="hidden w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition">
+              Dùng sản phẩm đã có để nhập HSD
+            </button>
+          </div>
+
+          <div class="flex items-center gap-2 pt-1">
+            <button id="btnCancelAddMaster" type="button" class="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-semibold">Hủy</button>
+            <button id="btnSubmitAddMaster" type="submit" class="flex-1 as-primary as-primary-hover text-white font-semibold text-sm py-2.5 rounded-xl shadow-sm flex items-center justify-center gap-2 transition disabled:opacity-60">
+              <i data-lucide="save" class="w-4 h-4"></i>
+              <span id="btnSubmitAddMasterLabel">Lưu &amp; Nhập HSD</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <!-- Modal Báo Phần Trăm Loading Sau Khi Đăng Nhập -->
     <div id="dataLoadingModal" class="hidden fixed inset-0 bg-slate-900/75 backdrop-blur-[2px] z-[60] flex items-center justify-center p-5 select-none">
       <div class="bg-white w-full max-w-[350px] rounded-3xl p-6 shadow-2xl border border-slate-200 text-center space-y-4">
@@ -791,7 +875,10 @@
       cameraTorchOn: false,
       qrScanner: null,
       suppressCalClickUntil: 0,
-      isSubmitting: false
+      isSubmitting: false,
+      lastNotFoundBarcode: '',
+      isAddingMaster: false,
+      duplicateMasterProduct: null
     };
 
     const el = {
@@ -1031,6 +1118,10 @@
       state.histFilter = 'all';
       state.selectedCategoryKeys = [];
       state.isSubmitting = false;
+      state.lastNotFoundBarcode = '';
+      state.isAddingMaster = false;
+      state.duplicateMasterProduct = null;
+      document.getElementById('addMasterBarcodeModal')?.classList.add('hidden');
 
       if (el.barcodeInput) el.barcodeInput.value = '';
       if (el.btnClearBarcode) el.btnClearBarcode.classList.add('hidden');
@@ -1459,6 +1550,7 @@
             else state.products.push(res.product);
             openFormForProduct(res.product);
           } else {
+            state.lastNotFoundBarcode = code;
             el.errorCodeDisplay.textContent = code;
             el.barcodeErrorBox.classList.remove('hidden');
           }
@@ -3340,7 +3432,168 @@
     el.btnCheckBarcode.addEventListener('click', () => verifyBarcode(el.barcodeInput.value));
     el.barcodeInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); verifyBarcode(el.barcodeInput.value); } });
     document.getElementById('btnErrorRescan').addEventListener('click', () => { el.barcodeErrorBox.classList.add('hidden'); el.barcodePhotoInput.click(); });
-    document.getElementById('btnErrorEdit').addEventListener('click', () => { el.barcodeErrorBox.classList.add('hidden'); el.barcodeInput.focus(); });
+    function setAddMasterSavingState_(saving) {
+      state.isAddingMaster = saving;
+      const btn = document.getElementById('btnSubmitAddMaster');
+      const lbl = document.getElementById('btnSubmitAddMasterLabel');
+      if (btn) btn.disabled = saving;
+      if (lbl) lbl.textContent = saving ? 'Đang lưu vào Master_TraCuu...' : 'Lưu & Nhập HSD';
+    }
+
+    function openAddMasterModal_(initialBarcode) {
+      stopCamera();
+      const modal = document.getElementById('addMasterBarcodeModal');
+      const gtinInp = document.getElementById('masterGtinInput');
+      const descInp = document.getElementById('masterPosDescInput');
+      const vatTuInp = document.getElementById('masterVatTuInput');
+      const priceInp = document.getElementById('masterPriceInput');
+      const uomInp = document.getElementById('masterUomInput');
+      const errBox = document.getElementById('addMasterErrorBox');
+      const useExistBtn = document.getElementById('btnUseExistingMasterProd');
+      if (!modal || !gtinInp || !descInp) return;
+
+      const prefillCode = String(initialBarcode || state.lastNotFoundBarcode || el.barcodeInput.value || el.errorCodeDisplay.textContent || '').trim();
+      gtinInp.value = prefillCode;
+      descInp.value = '';
+      if (vatTuInp) vatTuInp.value = '';
+      if (priceInp) priceInp.value = '';
+      if (uomInp) uomInp.value = '';
+      state.duplicateMasterProduct = null;
+      if (errBox) errBox.classList.add('hidden');
+      if (useExistBtn) useExistBtn.classList.add('hidden');
+      setAddMasterSavingState_(false);
+
+      modal.classList.remove('hidden');
+      if (window.lucide) lucide.createIcons({ nodes: [modal] });
+      setTimeout(() => {
+        if (prefillCode) descInp.focus();
+        else gtinInp.focus();
+      }, 60);
+    }
+
+    function closeAddMasterModal_() {
+      if (state.isAddingMaster) return;
+      state.duplicateMasterProduct = null;
+      document.getElementById('addMasterBarcodeModal')?.classList.add('hidden');
+    }
+
+    function upsertMasterProductLocally_(prod) {
+      if (!prod || !prod.barcode) return;
+      const cleanBc = String(prod.barcode).replace(/^0+/, '');
+      const idx = state.products.findIndex(p =>
+        p.barcode === prod.barcode || (cleanBc && String(p.barcode || '').replace(/^0+/, '') === cleanBc)
+      );
+      if (idx >= 0) state.products[idx] = Object.assign({}, state.products[idx], prod);
+      else state.products.push(prod);
+      setSharedMasterCache_(state.products);
+      const countBadge = document.getElementById('catalogCountBadge');
+      if (countBadge) countBadge.textContent = `${state.products.length} SP chung`;
+    }
+
+    document.getElementById('btnErrorAddMaster')?.addEventListener('click', () => {
+      openAddMasterModal_(state.lastNotFoundBarcode || el.barcodeInput.value.trim());
+    });
+    document.getElementById('btnCloseAddMasterModal')?.addEventListener('click', closeAddMasterModal_);
+    document.getElementById('btnCancelAddMaster')?.addEventListener('click', closeAddMasterModal_);
+
+    document.getElementById('masterGtinInput')?.addEventListener('input', (e) => {
+      const cleaned = e.target.value.replace(/[\u00A0\s]+/g, '');
+      if (e.target.value !== cleaned) e.target.value = cleaned;
+      document.getElementById('addMasterErrorBox')?.classList.add('hidden');
+    });
+    document.getElementById('masterPosDescInput')?.addEventListener('input', () => {
+      document.getElementById('addMasterErrorBox')?.classList.add('hidden');
+    });
+
+    document.getElementById('btnUseExistingMasterProd')?.addEventListener('click', () => {
+      const prod = state.duplicateMasterProduct;
+      if (!prod) return;
+      upsertMasterProductLocally_(prod);
+      state.duplicateMasterProduct = null;
+      document.getElementById('addMasterBarcodeModal')?.classList.add('hidden');
+      el.barcodeErrorBox.classList.add('hidden');
+      el.barcodeInput.value = prod.barcode || '';
+      el.btnClearBarcode.classList.toggle('hidden', !el.barcodeInput.value);
+      openFormForProduct(prod);
+    });
+
+    document.getElementById('addMasterBarcodeForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (state.isAddingMaster) return;
+
+      const gtinInp = document.getElementById('masterGtinInput');
+      const descInp = document.getElementById('masterPosDescInput');
+      const vatTuInp = document.getElementById('masterVatTuInput');
+      const priceInp = document.getElementById('masterPriceInput');
+      const uomInp = document.getElementById('masterUomInput');
+      const errBox = document.getElementById('addMasterErrorBox');
+      const errText = document.getElementById('addMasterErrorText');
+      const useExistBtn = document.getElementById('btnUseExistingMasterProd');
+
+      if (errBox) errBox.classList.add('hidden');
+      if (useExistBtn) useExistBtn.classList.add('hidden');
+      state.duplicateMasterProduct = null;
+
+      const gtin = String(gtinInp ? gtinInp.value : '').replace(/[\u00A0\s]+/g, '').trim();
+      const posDesc = String(descInp ? descInp.value : '').replace(/[\u00A0\s]+/g, ' ').trim();
+      const vatTu = String(vatTuInp ? vatTuInp.value : '').replace(/[\u00A0\s]+/g, '').trim();
+      const price = String(priceInp ? priceInp.value : '').trim();
+      const uom = String(uomInp ? uomInp.value : '').replace(/[\u00A0\s]+/g, ' ').trim();
+
+      if (!gtin) {
+        if (errText) errText.textContent = 'Vui lòng nhập mã Barcode (GTIN).';
+        if (errBox) errBox.classList.remove('hidden');
+        gtinInp?.focus();
+        return;
+      }
+      if (!posDesc) {
+        if (errText) errText.textContent = 'Vui lòng nhập Tên sản phẩm (POS Article description).';
+        if (errBox) errBox.classList.remove('hidden');
+        descInp?.focus();
+        return;
+      }
+
+      const reqEpoch = state.authEpoch;
+      setAddMasterSavingState_(true);
+
+      google.script.run
+        .withSuccessHandler((res) => {
+          setAddMasterSavingState_(false);
+          if (reqEpoch !== state.authEpoch) return;
+          if (!res || !res.ok || !res.product) {
+            if (errText) errText.textContent = (res && res.message) || 'Không thể lưu vào tab Master_TraCuu.';
+            if (errBox) errBox.classList.remove('hidden');
+            if (res && res.duplicate && res.product) {
+              upsertMasterProductLocally_(res.product);
+              state.duplicateMasterProduct = res.product;
+              if (useExistBtn) useExistBtn.classList.remove('hidden');
+            }
+            return;
+          }
+
+          upsertMasterProductLocally_(res.product);
+          state.lastNotFoundBarcode = '';
+          document.getElementById('addMasterBarcodeModal')?.classList.add('hidden');
+          el.barcodeErrorBox.classList.add('hidden');
+          el.barcodeInput.value = res.product.barcode || gtin;
+          el.btnClearBarcode.classList.toggle('hidden', !el.barcodeInput.value);
+          showToast(res.message || `Đã thêm "${res.product.name}" vào Master_TraCuu!`);
+          openFormForProduct(res.product);
+        })
+        .withFailureHandler((err) => {
+          setAddMasterSavingState_(false);
+          if (reqEpoch !== state.authEpoch) return;
+          if (errText) errText.textContent = 'Lỗi lưu Master_TraCuu: ' + ((err && err.message) || err);
+          if (errBox) errBox.classList.remove('hidden');
+        })
+        .addProductToMaster(getAuthToken(), {
+          gtin: gtin,
+          posDesc: posDesc,
+          vatTu: vatTu,
+          price: price,
+          uom: uom
+        });
+    });
 
     document.getElementById('btnToggleNsxHelper').addEventListener('click', () => {
       const body = document.getElementById('nsxHelperBody');
@@ -3591,7 +3844,8 @@
         { id: 'viewForm', close: () => { if (!state.isSubmitting) { state.scanStep = 'barcode'; renderNavigation(); } } },
         { id: 'userAccountModal', close: () => document.getElementById('userAccountModal')?.classList.add('hidden') },
         { id: 'notifyModal', close: () => document.getElementById('notifyModal')?.classList.add('hidden') },
-        { id: 'excelFilterModal', close: () => document.getElementById('excelFilterModal')?.classList.add('hidden') }
+        { id: 'excelFilterModal', close: () => document.getElementById('excelFilterModal')?.classList.add('hidden') },
+        { id: 'addMasterBarcodeModal', close: closeAddMasterModal_ }
       ];
       backdropBindings.forEach(({ id, close }) => {
         const modalEl = document.getElementById(id);
