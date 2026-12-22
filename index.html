@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v30)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v31)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -619,8 +619,14 @@
               <label for="baoTruocDaysInput" class="text-xs font-bold text-slate-800">Số ngày báo trước <span class="text-rose-500">*</span></label>
               <span class="text-[10px] font-medium text-emerald-700">Tự động lưu ô nhập</span>
             </div>
-            <input id="baoTruocDaysInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="VD: 5, 7, 10..."
-              class="w-full px-3.5 py-2.5 text-sm font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition" />
+            <div class="relative flex items-center">
+              <input id="baoTruocDaysInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="VD: 5, 7, 10..."
+                class="w-full pl-3.5 pr-9 py-2.5 text-sm font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition" />
+              <button id="btnClearBaoTruocDays" type="button" title="Xóa nhanh ô số ngày"
+                class="hidden absolute right-2 p-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition">
+                <i data-lucide="x" class="w-4 h-4"></i>
+              </button>
+            </div>
             <div class="flex flex-wrap items-center gap-1 pt-0.5">
               <span class="text-[10px] text-slate-400 mr-0.5">Nhanh:</span>
               <button type="button" data-bt-days="3" class="bt-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 font-semibold">3</button>
@@ -637,6 +643,11 @@
             <span class="text-emerald-900 font-medium">Ngày báo trước:</span>
             <strong id="baoTruocPreviewDate" class="font-mono text-emerald-700">--/--/----</strong>
           </div>
+
+          <label id="baoTruocMarkBaoDateWrap" class="hidden flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 cursor-pointer select-none">
+            <input id="baoTruocMarkBaoDateChk" type="checkbox" class="w-4 h-4 rounded border-slate-300 accent-slate-800 shrink-0" />
+            <span class="text-[11px] font-medium text-slate-700 leading-snug">Đánh dấu trạng thái <strong class="text-slate-900">Đã báo date</strong> (gạch ngang &amp; đổi viền lịch xanh nhạt)</span>
+          </label>
 
           <div id="baoTruocErrorBox" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs px-3 py-2 rounded-xl font-medium"></div>
 
@@ -2407,14 +2418,14 @@
         .saveHsdRecordsBatch(token, payloads);
     }
 
-    function toggleIndependentStatus(recordId, eventType, clickedStatus) {
+    function setEventStatus_(recordId, eventType, nextStatus, opts = {}) {
       if (String(recordId || '').indexOf('TEMP_') === 0) {
         showToast('Sản phẩm đang lưu nền lên Google Sheets, vui lòng chờ 1 giây...', false, 1800);
-        return;
+        return false;
       }
       const targetEv = state.calendarEvents.find(x => x.recordId === recordId && x.type === eventType);
       const prevStatus = targetEv ? (targetEv.status || '') : '';
-      const nextStatus = (prevStatus === clickedStatus) ? '' : clickedStatus;
+      if (prevStatus === nextStatus) return true;
 
       state.calendarEvents.forEach(ev => {
         if (ev.recordId === recordId && ev.type === eventType) ev.status = nextStatus;
@@ -2435,7 +2446,7 @@
             loadFromSheets(true);
             return;
           }
-          showToast('Đã cập nhật trạng thái');
+          if (!opts.silentSuccess) showToast('Đã cập nhật trạng thái');
         })
         .withFailureHandler((err) => {
           showToast(err.message || 'Lỗi cập nhật trạng thái', true);
@@ -2446,6 +2457,14 @@
           name: r.name || '',
           hsdDisplay: r.hsdDisplay || ''
         });
+      return true;
+    }
+
+    function toggleIndependentStatus(recordId, eventType, clickedStatus) {
+      const targetEv = state.calendarEvents.find(x => x.recordId === recordId && x.type === eventType);
+      const prevStatus = targetEv ? (targetEv.status || '') : '';
+      const nextStatus = (prevStatus === clickedStatus) ? '' : clickedStatus;
+      setEventStatus_(recordId, eventType, nextStatus);
     }
 
     function shiftRowIdsAfterDelete_(deletedRecordId) {
@@ -2769,14 +2788,17 @@
 
     const baoTruocModalState = {
       ev: null,
-      itemKey: ''
+      itemKey: '',
+      initialBaoDate: false
     };
 
     function updateBaoTruocPreview_() {
       const inp = document.getElementById('baoTruocDaysInput');
       const prevEl = document.getElementById('baoTruocPreviewDate');
       const errEl = document.getElementById('baoTruocErrorBox');
+      const clearBtn = document.getElementById('btnClearBaoTruocDays');
       if (errEl) errEl.classList.add('hidden');
+      if (clearBtn && inp) clearBtn.classList.toggle('hidden', !inp.value.trim());
       if (!inp || !prevEl || !baoTruocModalState.ev) return;
 
       const raw = inp.value.replace(/\D/g, '');
@@ -2793,8 +2815,10 @@
     function openBaoTruocModal_(ev) {
       if (!ev) return;
       const itemKey = getDayItemGroupKey_(ev);
+      const isBaoDate = ev.status === 'bao_date';
       baoTruocModalState.ev = ev;
       baoTruocModalState.itemKey = itemKey;
+      baoTruocModalState.initialBaoDate = isBaoDate;
 
       const modal = document.getElementById('baoTruocModal');
       const iconWrap = document.getElementById('baoTruocModalIcon');
@@ -2804,6 +2828,8 @@
       const inp = document.getElementById('baoTruocDaysInput');
       const removeBtn = document.getElementById('btnRemoveBaoTruoc');
       const errEl = document.getElementById('baoTruocErrorBox');
+      const markWrap = document.getElementById('baoTruocMarkBaoDateWrap');
+      const markChk = document.getElementById('baoTruocMarkBaoDateChk');
 
       if (!modal || !inp) return;
       if (iconWrap) iconWrap.innerHTML = getBaoTruocIconSvg_(20);
@@ -2812,12 +2838,17 @@
       if (metaEl) metaEl.textContent = [ev.barcode ? `Mã: ${ev.barcode}` : '', ev.category || ''].filter(Boolean).join(' • ');
       if (errEl) errEl.classList.add('hidden');
 
+      if (markWrap && markChk) {
+        markWrap.classList.toggle('hidden', ev.type !== 'red');
+        markChk.checked = isBaoDate;
+      }
+
       const existing = (state.baoTruocMap || {})[itemKey];
       if (existing && existing.days > 0) {
         inp.value = String(existing.days);
         if (removeBtn) removeBtn.classList.remove('hidden');
       } else {
-        inp.value = getSavedLastBaoTruocDays_();
+        inp.value = (ev.type === 'red' && isBaoDate) ? '' : getSavedLastBaoTruocDays_();
         if (removeBtn) removeBtn.classList.add('hidden');
       }
 
@@ -2830,6 +2861,7 @@
     function closeBaoTruocModal_() {
       baoTruocModalState.ev = null;
       baoTruocModalState.itemKey = '';
+      baoTruocModalState.initialBaoDate = false;
       document.getElementById('baoTruocModal')?.classList.add('hidden');
     }
 
@@ -3425,17 +3457,14 @@
       const canDown = idx < total - 1;
       const hasGroups = dayGroupDraft.groups.length > 0;
 
-      const btBtnHtml = btEntry && btEntry.days > 0
+      const hasBt = Boolean(btEntry && btEntry.days > 0);
+      const btBtnHtml = hasBt
         ? `<button data-bt-key="${escapeHtml(itemKey)}" type="button" title="Chỉnh sửa hoặc bỏ Báo trước"
             class="btn-open-bao-truoc inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-500 bg-emerald-100/90 hover:bg-emerald-200/80 text-emerald-900 text-[10px] font-bold transition active:scale-95">
             ${getBaoTruocIconSvg_(12)}
             <span>Trước ${btEntry.days}ng (${escapeHtml(formatDisplayDate(btEntry.notifyDateIso).slice(0, 5))})</span>
           </button>`
-        : `<button data-bt-key="${escapeHtml(itemKey)}" type="button" title="Nhập số ngày báo trước để đưa vào tab Báo trước"
-            class="btn-open-bao-truoc inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-700 text-[10px] font-bold shadow-2xs transition active:scale-95">
-            ${getBaoTruocIconSvg_(12)}
-            <span>Báo trước</span>
-          </button>`;
+        : '';
 
       return `
         <div data-item-key="${escapeHtml(itemKey)}" data-container-id="${escapeHtml(containerId)}"
@@ -3459,10 +3488,17 @@
               <div class="text-[11px] text-slate-600">HSD: ${escapeHtml(ev.hsdDisplay)} ${ev.category ? '• ' + escapeHtml(ev.category) : ''}</div>
             </div>
             <div class="flex flex-col gap-1 shrink-0">
-              <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="${ev.type}" data-st="bao_date" type="button"
-                class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
-                ${ev.type === 'green' ? 'Báo mail' : 'Báo date'}
-              </button>
+              ${isRed ? `
+                <button data-bt-key="${escapeHtml(itemKey)}" type="button" title="Ấn để nhập số ngày báo trước hoặc đánh dấu Báo date"
+                  class="btn-open-bao-truoc px-2.5 py-1 rounded-full border text-[10px] font-semibold transition active:scale-95 ${isBao ? 'bg-slate-800 border-slate-800 text-white' : (hasBt ? 'bg-emerald-50 border-emerald-400 text-emerald-800' : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-400')}">
+                  Báo date
+                </button>
+              ` : `
+                <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="${ev.type}" data-st="bao_date" type="button"
+                  class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
+                  Báo mail
+                </button>
+              `}
               ${isRed ? `
                 <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="het" type="button"
                   class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isHet ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-rose-200 text-rose-700'}">
@@ -4173,7 +4209,7 @@
               ${getBaoTruocIconSvg_(22)}
             </div>
             <div class="text-xs font-bold text-slate-800">${state.histFilter === 'pending' ? 'Không còn sản phẩm báo trước nào chưa xử lý.' : 'Chưa có sản phẩm nào trong mục Báo trước.'}</div>
-            <p class="text-[11px] text-slate-500">Mở một ngày trên <strong>Lịch</strong>, bấm nút <strong>Báo trước</strong> cạnh nhãn <strong>BÁO DATE</strong> để nhập số ngày báo trước.</p>
+            <p class="text-[11px] text-slate-500">Mở một ngày trên <strong>Lịch</strong>, bấm nút <strong>Báo date</strong> của sản phẩm để nhập số ngày báo trước.</p>
           </div>
         `;
         return;
@@ -4857,6 +4893,13 @@
       setSavedLastBaoTruocDays_(digits);
       updateBaoTruocPreview_();
     });
+    document.getElementById('btnClearBaoTruocDays')?.addEventListener('click', () => {
+      const inp = document.getElementById('baoTruocDaysInput');
+      if (!inp) return;
+      inp.value = '';
+      updateBaoTruocPreview_();
+      inp.focus();
+    });
     document.querySelectorAll('.bt-preset-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const inp = document.getElementById('baoTruocDaysInput');
@@ -4878,13 +4921,24 @@
       e.preventDefault();
       const inp = document.getElementById('baoTruocDaysInput');
       const errEl = document.getElementById('baoTruocErrorBox');
+      const markChk = document.getElementById('baoTruocMarkBaoDateChk');
       const ev = baoTruocModalState.ev;
       const itemKey = baoTruocModalState.itemKey;
       if (!ev || !itemKey || !inp) return;
 
       const raw = inp.value.replace(/\D/g, '');
       const days = parseInt(raw, 10);
-      if (!Number.isInteger(days) || days <= 0) {
+      const hasValidDays = Number.isInteger(days) && days > 0;
+      const wantBaoDate = (ev.type === 'red' && markChk) ? Boolean(markChk.checked) : Boolean(baoTruocModalState.initialBaoDate);
+      const statusChanged = ev.type === 'red' && wantBaoDate !== Boolean(baoTruocModalState.initialBaoDate);
+
+      if (!hasValidDays) {
+        if (statusChanged) {
+          closeBaoTruocModal_();
+          setEventStatus_(ev.recordId, ev.type, wantBaoDate ? 'bao_date' : '', { silentSuccess: true });
+          showToast(wantBaoDate ? 'Đã đánh dấu Đã báo date' : 'Đã bỏ đánh dấu Báo date');
+          return;
+        }
         if (errEl) {
           errEl.textContent = 'Vui lòng nhập số ngày báo trước lớn hơn 0.';
           errEl.classList.remove('hidden');
@@ -4906,8 +4960,15 @@
       setSavedLastBaoTruocDays_(String(days));
       persistBaoTruocChange_(itemKey, days, notifyDateIso);
       closeBaoTruocModal_();
-      renderNavigation();
-      showToast(`Đã đưa vào tab Báo trước (ngày ${formatDisplayDate(notifyDateIso)})`);
+
+      if (statusChanged) {
+        const okStatus = setEventStatus_(ev.recordId, ev.type, wantBaoDate ? 'bao_date' : '', { silentSuccess: true });
+        if (!okStatus) renderNavigation();
+        showToast(`Đã lưu Báo trước (${formatDisplayDate(notifyDateIso)}) & cập nhật Báo date`);
+      } else {
+        renderNavigation();
+        showToast(`Đã đưa vào tab Báo trước (ngày ${formatDisplayDate(notifyDateIso)})`);
+      }
     });
 
     el.historySearch.addEventListener('input', renderHistory);
