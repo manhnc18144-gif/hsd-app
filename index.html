@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v28)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v29)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -92,6 +92,15 @@
     .drop-indicator-line::after { right: -2px; }
     .day-item-sort-active {
       box-shadow: 0 0 0 2px #1a73e8;
+    }
+    .grp-drag-handle {
+      touch-action: none;
+      cursor: grab;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .grp-drag-handle:active {
+      cursor: grabbing;
     }
   </style>
 </head>
@@ -483,9 +492,9 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 4: XUẤT TRẢ / DỮ LIỆU CÁ NHÂN ==================== -->
+      <!-- ==================== VIEW 4: BÁO TRƯỚC ==================== -->
       <section id="viewHistory" class="hidden p-3.5 space-y-3">
-        <input id="historySearch" type="text" placeholder="Tìm sản phẩm hoặc mã của bạn..." class="w-full px-3.5 py-2 text-xs bg-white border border-slate-200 rounded-xl" />
+        <input id="historySearch" type="text" placeholder="Tìm sản phẩm, mã hoặc ngày báo trước..." class="w-full px-3.5 py-2 text-xs bg-white border border-slate-200 rounded-xl" />
         <div class="flex items-center gap-1.5">
           <button id="btnOpenHistExcelFilter" type="button" class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 flex items-center justify-between gap-2 text-left transition">
             <span class="flex items-center gap-1.5 min-w-0">
@@ -497,9 +506,9 @@
           <button id="btnResetHistExcelFilter" type="button" class="hidden shrink-0 px-2.5 py-2 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold">Xóa lọc</button>
         </div>
         <div class="grid grid-cols-3 gap-1.5 text-[11px] font-semibold">
-          <button data-hist-filter="all" type="button" class="hist-filter-btn py-1.5 rounded-xl bg-[#1a73e8] text-white">Tất cả <span id="histCountAll">(0)</span></button>
-          <button data-hist-filter="green" type="button" class="hist-filter-btn py-1.5 rounded-xl bg-emerald-50 text-emerald-700">Báo mail <span id="histCountGreen">(0)</span></button>
-          <button data-hist-filter="red" type="button" class="hist-filter-btn py-1.5 rounded-xl bg-rose-50 text-rose-700">Ko trả <span id="histCountRed">(0)</span></button>
+          <button data-hist-filter="bao_truoc" type="button" class="hist-filter-btn py-1.5 rounded-xl bg-emerald-600 text-white">Báo trước <span id="histCountAll">(0)</span></button>
+          <button data-hist-filter="pending" type="button" class="hist-filter-btn py-1.5 rounded-xl bg-amber-50 text-amber-800">Chưa xử lý <span id="histCountGreen">(0)</span></button>
+          <button data-hist-filter="all_records" type="button" class="hist-filter-btn py-1.5 rounded-xl bg-slate-100 text-slate-700">Tất cả SP <span id="histCountRed">(0)</span></button>
         </div>
         <div id="historyList" class="space-y-2.5"></div>
       </section>
@@ -532,11 +541,21 @@
         <span class="text-[10px] mt-0.5">Lịch</span>
       </button>
       <button data-tab="history" type="button" class="nav-btn flex flex-col items-center justify-center py-1 rounded-xl text-slate-500 relative">
-        <div class="relative">
-          <i data-lucide="clipboard-list" class="w-5 h-5"></i>
-          <span id="historyTabBadge" class="hidden absolute -top-1.5 -right-2.5 bg-[#1a73e8] text-white text-[9px] font-bold px-1.5 rounded-full">0</span>
+        <div class="relative flex items-center justify-center">
+          <svg viewBox="0 0 36 36" class="w-5 h-5 drop-shadow-[0_1px_1px_rgba(22,163,74,0.35)]" aria-hidden="true">
+            <defs>
+              <linearGradient id="btTickNavGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#84cc16"/>
+                <stop offset="52%" stop-color="#22c55e"/>
+                <stop offset="100%" stop-color="#15803d"/>
+              </linearGradient>
+            </defs>
+            <path d="M5 18.8 L10.2 14.4 L15.2 21.8 C19.5 14.3 25.2 8.2 31.6 4.4 L33.2 6.8 C27.8 11.7 22.8 18.6 18.5 29.8 L14.4 31.4 C11.4 25.8 8.3 21.7 5 18.8 Z" fill="#dcfce7" stroke="#15803d" stroke-width="1.3" stroke-linejoin="round"/>
+            <path d="M4.2 18.0 L9.4 13.8 L14.4 21.0 C18.7 13.6 24.4 7.5 30.8 3.8 L32.0 5.8 C26.6 10.7 21.6 17.6 17.3 28.8 L13.4 30.2 C10.4 24.6 7.3 20.6 4.2 18.0 Z" fill="url(#btTickNavGrad)" stroke="#15803d" stroke-width="1.2" stroke-linejoin="round"/>
+          </svg>
+          <span id="historyTabBadge" class="hidden absolute -top-1.5 -right-2.5 bg-emerald-600 text-white text-[9px] font-bold px-1.5 rounded-full">0</span>
         </div>
-        <span class="text-[10px] mt-0.5">Xuất trả</span>
+        <span class="text-[10px] mt-0.5">Báo trước</span>
       </button>
       <button data-tab="catalog" type="button" class="nav-btn flex flex-col items-center justify-center py-1 rounded-xl text-slate-500">
         <i data-lucide="boxes" class="w-5 h-5"></i>
@@ -570,6 +589,66 @@
           </div>
         </div>
         <div id="calDayModalList" class="p-3.5 space-y-2.5 overflow-y-auto flex-1 bg-slate-50/60"></div>
+      </div>
+    </div>
+
+    <!-- Cửa sổ phụ Cài đặt Báo trước -->
+    <div id="baoTruocModal" class="hidden fixed inset-0 bg-slate-900/65 backdrop-blur-[1px] z-50 flex items-end sm:items-center justify-center p-3">
+      <div class="bg-white w-full max-w-[390px] rounded-3xl shadow-2xl border border-emerald-200 overflow-hidden">
+        <div class="bg-emerald-50 border-b border-emerald-100 px-4 py-3 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span id="baoTruocModalIcon" class="w-8 h-8 rounded-xl bg-white border border-emerald-200 flex items-center justify-center shrink-0 shadow-2xs"></span>
+            <div class="min-w-0">
+              <h2 class="text-sm font-bold text-slate-900 truncate">Cài đặt Báo trước</h2>
+              <p id="baoTruocModalHsd" class="text-[11px] text-emerald-700 font-medium truncate">HSD: ...</p>
+            </div>
+          </div>
+          <button id="btnCloseBaoTruocModal" type="button" class="p-1.5 rounded-full text-slate-500 hover:bg-emerald-100 transition">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <form id="baoTruocForm" class="p-4 space-y-3" novalidate>
+          <div class="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+            <div id="baoTruocModalProdName" class="text-xs font-bold text-slate-900 leading-snug"></div>
+            <div id="baoTruocModalProdMeta" class="text-[11px] text-slate-500 mt-0.5"></div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <label for="baoTruocDaysInput" class="text-xs font-bold text-slate-800">Số ngày báo trước <span class="text-rose-500">*</span></label>
+              <span class="text-[10px] font-medium text-emerald-700">Tự động lưu ô nhập</span>
+            </div>
+            <input id="baoTruocDaysInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="VD: 5, 7, 10..."
+              class="w-full px-3.5 py-2.5 text-sm font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition" />
+            <div class="flex flex-wrap items-center gap-1 pt-0.5">
+              <span class="text-[10px] text-slate-400 mr-0.5">Nhanh:</span>
+              <button type="button" data-bt-days="3" class="bt-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 font-semibold">3</button>
+              <button type="button" data-bt-days="5" class="bt-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 font-semibold">5</button>
+              <button type="button" data-bt-days="7" class="bt-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 font-semibold">7</button>
+              <button type="button" data-bt-days="10" class="bt-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 font-semibold">10</button>
+              <button type="button" data-bt-days="14" class="bt-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 font-semibold">14</button>
+              <button type="button" data-bt-days="15" class="bt-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 font-semibold">15</button>
+              <button type="button" data-bt-days="30" class="bt-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-700 font-semibold">30</button>
+            </div>
+          </div>
+
+          <div id="baoTruocPreviewBox" class="bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 text-xs flex items-center justify-between">
+            <span class="text-emerald-900 font-medium">Ngày báo trước:</span>
+            <strong id="baoTruocPreviewDate" class="font-mono text-emerald-700">--/--/----</strong>
+          </div>
+
+          <div id="baoTruocErrorBox" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs px-3 py-2 rounded-xl font-medium"></div>
+
+          <div class="flex items-center gap-2 pt-1">
+            <button id="btnRemoveBaoTruoc" type="button" class="hidden px-3 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold transition">Bỏ báo trước</button>
+            <button id="btnCancelBaoTruoc" type="button" class="px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-semibold">Đóng</button>
+            <button id="btnSaveBaoTruoc" type="submit" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition active:scale-[0.99]">
+              <i data-lucide="check" class="w-4 h-4"></i>
+              <span>Hoàn thành</span>
+            </button>
+          </div>
+        </form>
       </div>
     </div>
 
@@ -803,6 +882,47 @@
       } catch (_) {}
     }
 
+    const LAST_BAO_TRUOC_DAYS_KEY = 'hsd_last_bao_truoc_days_v1';
+    const BAO_TRUOC_MAP_PREFIX = 'hsd_bao_truoc_map_v1_';
+
+    function getSavedLastBaoTruocDays_() {
+      try { return localStorage.getItem(LAST_BAO_TRUOC_DAYS_KEY) || ''; } catch (_) { return ''; }
+    }
+
+    function setSavedLastBaoTruocDays_(daysVal) {
+      try {
+        const clean = String(daysVal || '').replace(/\D/g, '');
+        if (clean) localStorage.setItem(LAST_BAO_TRUOC_DAYS_KEY, clean);
+        else localStorage.removeItem(LAST_BAO_TRUOC_DAYS_KEY);
+      } catch (_) {}
+    }
+
+    function getLocalBaoTruocMap_(userId) {
+      try {
+        const uid = String(userId || '').trim().toUpperCase();
+        if (!uid) return {};
+        const raw = localStorage.getItem(BAO_TRUOC_MAP_PREFIX + uid);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function saveLocalBaoTruocMap_(userId, mapObj) {
+      try {
+        const uid = String(userId || '').trim().toUpperCase();
+        if (!uid) return;
+        localStorage.setItem(BAO_TRUOC_MAP_PREFIX + uid, JSON.stringify(mapObj || {}));
+      } catch (_) {}
+    }
+
+    function getBaoTruocIconSvg_(sizePx = 14, extraClass = '') {
+      const s = Number(sizePx) || 14;
+      return `<svg viewBox="0 0 36 36" width="${s}" height="${s}" class="inline-block shrink-0 ${extraClass}" aria-hidden="true"><path d="M5 18.8 L10.2 14.4 L15.2 21.8 C19.5 14.3 25.2 8.2 31.6 4.4 L33.2 6.8 C27.8 11.7 22.8 18.6 18.5 29.8 L14.4 31.4 C11.4 25.8 8.3 21.7 5 18.8 Z" fill="#dcfce7" stroke="#15803d" stroke-width="1.5" stroke-linejoin="round"/><path d="M4.2 18.0 L9.4 13.8 L14.4 21.0 C18.7 13.6 24.4 7.5 30.8 3.8 L32.0 5.8 C26.6 10.7 21.6 17.6 17.3 28.8 L13.4 30.2 C10.4 24.6 7.3 20.6 4.2 18.0 Z" fill="#22c55e" stroke="#15803d" stroke-width="1.4" stroke-linejoin="round"/><path d="M6.4 17.6 L9.3 15.2 L14.2 22.4 C17.6 16.2 22.2 10.6 28.4 6.5 C23.2 11.0 18.7 17.2 15.3 25.8 L14.1 26.2 C11.6 22.1 9.0 19.3 6.4 17.6 Z" fill="#a3e635" opacity="0.62"/></svg>`;
+    }
+
     function getAuthToken() {
       try { return localStorage.getItem(AUTH_TOKEN_KEY) || ''; } catch (_) { return ''; }
     }
@@ -883,11 +1003,12 @@
       calendarEvents: [],
       categories: [],
       dayGroups: {},
+      baoTruocMap: {},
       calYear: nowInit.getFullYear(),
       calMonth: nowInit.getMonth() + 1,
       calSelectedIso: null,
       calFilter: 'both',
-      histFilter: 'all',
+      histFilter: 'bao_truoc',
       selectedCategoryKeys: [],
       activeTab: 'scan',
       scanStep: 'barcode',
@@ -1132,6 +1253,7 @@
       state.calendarEvents = [];
       state.categories = [];
       state.dayGroups = {};
+      state.baoTruocMap = {};
       resetDayGroupDraft_();
       resetBgSaveQueue_();
       state.selectedProduct = null;
@@ -1140,13 +1262,14 @@
       state.activeTab = 'scan';
       state.scanStep = 'barcode';
       state.calFilter = 'both';
-      state.histFilter = 'all';
+      state.histFilter = 'bao_truoc';
       state.selectedCategoryKeys = [];
       state.isSubmitting = false;
       state.lastNotFoundBarcode = '';
       state.isAddingMaster = false;
       state.duplicateMasterProduct = null;
       document.getElementById('addMasterBarcodeModal')?.classList.add('hidden');
+      document.getElementById('baoTruocModal')?.classList.add('hidden');
 
       if (el.barcodeInput) el.barcodeInput.value = '';
       if (el.btnClearBarcode) el.btnClearBarcode.classList.add('hidden');
@@ -1196,6 +1319,14 @@
       state.calendarEvents = res.calendarEvents || [];
       state.categories = Array.isArray(res.categories) ? res.categories : [];
       state.dayGroups = (res.dayGroups && typeof res.dayGroups === 'object') ? res.dayGroups : {};
+      const uidForBt = state.user ? state.user.userId : '';
+      const localBt = getLocalBaoTruocMap_(uidForBt);
+      if (res.baoTruocMap && typeof res.baoTruocMap === 'object') {
+        state.baoTruocMap = Object.keys(res.baoTruocMap).length > 0 ? res.baoTruocMap : localBt;
+      } else {
+        state.baoTruocMap = localBt;
+      }
+      if (uidForBt) saveLocalBaoTruocMap_(uidForBt, state.baoTruocMap);
 
       const byBc = {};
       state.products.forEach(p => {
@@ -2233,12 +2364,7 @@
             renderNavigation();
           } else {
             updateNotificationIndicators();
-            if (state.history.length > 0) {
-              el.historyTabBadge.textContent = String(state.history.length);
-              el.historyTabBadge.classList.remove('hidden');
-            } else {
-              el.historyTabBadge.classList.add('hidden');
-            }
+            updateBaoTruocNavBadge_();
           }
           finishBgBatchAndContinue_(successCount > 0);
         })
@@ -2426,8 +2552,9 @@
         stopCamera();
         el.flowStepper.classList.add('hidden');
         el.viewHistory.classList.remove('hidden');
-        el.headerTitle.textContent = 'Dữ liệu cá nhân';
-        el.headerSubtitle.textContent = `${state.history.length} bản ghi của ${state.user ? state.user.displayName : ''}`;
+        const btTotal = getBaoTruocEntriesList_().length;
+        el.headerTitle.textContent = 'Báo trước';
+        el.headerSubtitle.textContent = `${btTotal} SP báo trước • ${state.user ? state.user.displayName : ''}`;
         renderHistory();
       } else if (state.activeTab === 'catalog') {
         stopCamera();
@@ -2445,12 +2572,7 @@
         btn.classList.toggle('text-slate-500', !active);
       });
 
-      if (state.history.length > 0) {
-        el.historyTabBadge.textContent = String(state.history.length);
-        el.historyTabBadge.classList.remove('hidden');
-      } else {
-        el.historyTabBadge.classList.add('hidden');
-      }
+      updateBaoTruocNavBadge_();
       if (window.lucide) lucide.createIcons();
     }
 
@@ -2606,6 +2728,150 @@
       renderNavigation();
     }
 
+    // ==================== BÁO TRƯỚC (CỬA SỔ PHỤ, ICON, DANH SÁCH) ====================
+    function getBaoTruocEntriesList_() {
+      const map = state.baoTruocMap || {};
+      const seen = {};
+      const entries = [];
+      (state.calendarEvents || []).forEach(ev => {
+        const key = getDayItemGroupKey_(ev);
+        if (seen[key]) return;
+        const bt = map[key];
+        if (!bt || !bt.notifyDateIso || !bt.days || bt.days <= 0) return;
+        seen[key] = true;
+        entries.push({
+          itemKey: key,
+          ev: ev,
+          days: Number(bt.days),
+          notifyDateIso: String(bt.notifyDateIso)
+        });
+      });
+      entries.sort((a, b) => {
+        const cmpDate = a.notifyDateIso.localeCompare(b.notifyDateIso);
+        if (cmpDate !== 0) return cmpDate;
+        const cmpHsd = String(a.ev.dateIso || '').localeCompare(String(b.ev.dateIso || ''));
+        if (cmpHsd !== 0) return cmpHsd;
+        return String(a.ev.name || '').localeCompare(String(b.ev.name || ''), 'vi');
+      });
+      return entries;
+    }
+
+    function updateBaoTruocNavBadge_() {
+      if (!el.historyTabBadge) return;
+      const count = getBaoTruocEntriesList_().length;
+      if (count > 0) {
+        el.historyTabBadge.textContent = String(count);
+        el.historyTabBadge.classList.remove('hidden');
+      } else {
+        el.historyTabBadge.classList.add('hidden');
+      }
+    }
+
+    const baoTruocModalState = {
+      ev: null,
+      itemKey: ''
+    };
+
+    function updateBaoTruocPreview_() {
+      const inp = document.getElementById('baoTruocDaysInput');
+      const prevEl = document.getElementById('baoTruocPreviewDate');
+      const errEl = document.getElementById('baoTruocErrorBox');
+      if (errEl) errEl.classList.add('hidden');
+      if (!inp || !prevEl || !baoTruocModalState.ev) return;
+
+      const raw = inp.value.replace(/\D/g, '');
+      const days = parseInt(raw, 10);
+      const baseIso = baoTruocModalState.ev.dateIso || baoTruocModalState.ev.hsdIso || '';
+      if (Number.isInteger(days) && days > 0 && baseIso) {
+        const notifyIso = subtractDaysIso(baseIso, days);
+        prevEl.textContent = `${formatDisplayDate(notifyIso)} (trước ${days} ngày)`;
+      } else {
+        prevEl.textContent = '--/--/----';
+      }
+    }
+
+    function openBaoTruocModal_(ev) {
+      if (!ev) return;
+      const itemKey = getDayItemGroupKey_(ev);
+      baoTruocModalState.ev = ev;
+      baoTruocModalState.itemKey = itemKey;
+
+      const modal = document.getElementById('baoTruocModal');
+      const iconWrap = document.getElementById('baoTruocModalIcon');
+      const hsdEl = document.getElementById('baoTruocModalHsd');
+      const nameEl = document.getElementById('baoTruocModalProdName');
+      const metaEl = document.getElementById('baoTruocModalProdMeta');
+      const inp = document.getElementById('baoTruocDaysInput');
+      const removeBtn = document.getElementById('btnRemoveBaoTruoc');
+      const errEl = document.getElementById('baoTruocErrorBox');
+
+      if (!modal || !inp) return;
+      if (iconWrap) iconWrap.innerHTML = getBaoTruocIconSvg_(20);
+      if (hsdEl) hsdEl.textContent = `${ev.type === 'green' ? 'Ngày báo mail' : 'HSD'}: ${ev.dateDisplay || formatDisplayDate(ev.dateIso)}`;
+      if (nameEl) nameEl.textContent = ev.name || '';
+      if (metaEl) metaEl.textContent = [ev.barcode ? `Mã: ${ev.barcode}` : '', ev.category || ''].filter(Boolean).join(' • ');
+      if (errEl) errEl.classList.add('hidden');
+
+      const existing = (state.baoTruocMap || {})[itemKey];
+      if (existing && existing.days > 0) {
+        inp.value = String(existing.days);
+        if (removeBtn) removeBtn.classList.remove('hidden');
+      } else {
+        inp.value = getSavedLastBaoTruocDays_();
+        if (removeBtn) removeBtn.classList.add('hidden');
+      }
+
+      updateBaoTruocPreview_();
+      modal.classList.remove('hidden');
+      if (window.lucide) lucide.createIcons({ nodes: [modal] });
+      setTimeout(() => { inp.focus(); inp.select(); }, 40);
+    }
+
+    function closeBaoTruocModal_() {
+      baoTruocModalState.ev = null;
+      baoTruocModalState.itemKey = '';
+      document.getElementById('baoTruocModal')?.classList.add('hidden');
+    }
+
+    function persistBaoTruocChange_(itemKey, days, notifyDateIso) {
+      const uid = state.user ? state.user.userId : '';
+      const isRemove = !Number.isInteger(days) || days <= 0 || !notifyDateIso;
+      if (!state.baoTruocMap || typeof state.baoTruocMap !== 'object') state.baoTruocMap = {};
+
+      if (isRemove) {
+        delete state.baoTruocMap[itemKey];
+      } else {
+        state.baoTruocMap[itemKey] = {
+          days: days,
+          notifyDateIso: notifyDateIso,
+          updatedAt: ''
+        };
+      }
+      if (uid) saveLocalBaoTruocMap_(uid, state.baoTruocMap);
+      updateBaoTruocNavBadge_();
+
+      const token = getAuthToken();
+      const reqEpoch = state.authEpoch;
+      if (token) {
+        google.script.run
+          .withSuccessHandler((res) => {
+            if (reqEpoch !== state.authEpoch) return;
+            if (res && res.ok && !res.removed && res.entry) {
+              state.baoTruocMap[itemKey] = res.entry;
+              if (uid) saveLocalBaoTruocMap_(uid, state.baoTruocMap);
+            }
+          })
+          .withFailureHandler((err) => {
+            const msg = (err && err.message) ? err.message : String(err || '');
+            // Nếu server chưa kịp deploy hàm saveBaoTruocItem thì vẫn giữ bản lưu local trên máy
+            if (msg.indexOf('saveBaoTruocItem') === -1) {
+              showToast('Chưa đồng bộ Báo trước lên Sheets: ' + msg, true);
+            }
+          })
+          .saveBaoTruocItem(token, itemKey, isRemove ? 0 : days, isRemove ? '' : notifyDateIso);
+      }
+    }
+
     function renderCalendarView() {
       updateExcelFilterButtonLabels_();
       const y = state.calYear, m = state.calMonth;
@@ -2622,6 +2888,15 @@
           if (!byDate[ev.dateIso]) byDate[ev.dateIso] = [];
           byDate[ev.dateIso].push(ev);
         }
+      });
+
+      const baoTruocByDate = {};
+      getBaoTruocEntriesList_().forEach(item => {
+        if (!item.notifyDateIso || !item.notifyDateIso.startsWith(prefix)) return;
+        if (!matchesSelectedCategories_(item.ev.category)) return;
+        if (state.calFilter !== 'both' && item.ev.type !== state.calFilter) return;
+        if (!baoTruocByDate[item.notifyDateIso]) baoTruocByDate[item.notifyDateIso] = [];
+        baoTruocByDate[item.notifyDateIso].push(item);
       });
 
       el.calCountBoth.textContent = `(${redTotal + greenTotal})`;
@@ -2653,19 +2928,20 @@
         }
         const iso = toIsoDate(dayNum, m, y);
         const list = byDate[iso] || [];
+        const btList = baoTruocByDate[iso] || [];
         const isToday = iso === getTodayIso();
 
-        const hasActiveNotHet = list.some(ev => {
-          const st = ev.status || '';
-          if (!st) return true;
-          if (ev.type === 'red' && st === 'bao_date') return true;
-          return false;
-        });
-        const cellStyle = hasActiveNotHet
+        // Chỉ cần tích 1 trong 2 nút ("Báo date"/"Báo mail" hoặc "Hết") là tính đã xử lý -> chuyển viền màu xanh nhạt (#90E0EF)
+        const hasUnhandled = list.some(ev => !(ev.status || '')) || btList.some(it => !(it.ev.status || ''));
+        const cellStyle = hasUnhandled
           ? 'border: 2.5px solid #023E8A; background-color: #f8fcff;'
           : isToday
             ? 'border: 2px solid #90E0EF; background-color: rgba(144, 224, 239, 0.22);'
             : 'border: 2px solid #90E0EF; background-color: #ffffff;';
+
+        const btIconHtml = btList.length > 0
+          ? `<span class="inline-flex items-center" title="Có ${btList.length} SP báo trước">${getBaoTruocIconSvg_(13)}</span>`
+          : `<span></span>`;
 
         const tags = list.slice(0, 2).map(ev => {
           let cls = ev.type === 'red' ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800';
@@ -2674,10 +2950,17 @@
           return `<div class="${cls} w-full truncate text-[8px] font-semibold px-1 py-[1px] rounded">${escapeHtml(ev.name)}</div>`;
         }).join('');
         const extra = list.length > 2 ? `<div class="text-[8px] font-bold text-slate-500">+${list.length - 2} SP</div>` : '';
+        const btOnlyHint = (list.length === 0 && btList.length > 0)
+          ? `<div class="bg-emerald-100 text-emerald-800 w-full truncate text-[8px] font-semibold px-1 py-[1px] rounded">Báo trước (${btList.length})</div>`
+          : '';
+
         html += `
           <button data-cal-iso="${iso}" type="button" style="${cellStyle}" class="cal-day-btn min-h-[60px] rounded-xl p-1 flex flex-col items-start gap-0.5 overflow-hidden transition">
-            <span class="text-[10px] font-bold self-end ${hasActiveNotHet ? 'text-[#023E8A]' : 'text-slate-700'}">${dayNum}</span>
-            <div class="w-full space-y-0.5">${tags}${extra}</div>
+            <div class="w-full flex items-center justify-between gap-0.5 leading-none">
+              ${btIconHtml}
+              <span class="text-[10px] font-bold ${hasUnhandled ? 'text-[#023E8A]' : 'text-slate-700'}">${dayNum}</span>
+            </div>
+            <div class="w-full space-y-0.5">${tags}${extra}${btOnlyHint}</div>
           </button>
         `;
       }
@@ -2690,16 +2973,18 @@
           }
           const iso = btn.dataset.calIso;
           const items = byDate[iso] || [];
-          if (items.length === 0) return;
+          const btItems = baoTruocByDate[iso] || [];
+          if (items.length === 0 && btItems.length === 0) return;
           state.calSelectedIso = iso;
-          openCalDayModal(iso, items);
+          openCalDayModal(iso, items, btItems);
         });
       });
 
       const modal = document.getElementById('calDayModal');
       if (modal && !modal.classList.contains('hidden') && state.calSelectedIso) {
         const items = byDate[state.calSelectedIso] || [];
-        if (items.length > 0) openCalDayModal(state.calSelectedIso, items);
+        const btItems = baoTruocByDate[state.calSelectedIso] || [];
+        if (items.length > 0 || btItems.length > 0) openCalDayModal(state.calSelectedIso, items, btItems);
         else modal.classList.add('hidden');
       }
     }
@@ -2710,6 +2995,7 @@
     const dayGroupDraft = {
       iso: null,
       items: [],
+      baoTruocItems: [],
       groups: [],
       ungroupedOrder: [],
       editingGroupId: null,
@@ -2726,6 +3012,7 @@
     function resetDayGroupDraft_() {
       dayGroupDraft.iso = null;
       dayGroupDraft.items = [];
+      dayGroupDraft.baoTruocItems = [];
       dayGroupDraft.groups = [];
       dayGroupDraft.ungroupedOrder = [];
       dayGroupDraft.editingGroupId = null;
@@ -2958,7 +3245,7 @@
       const grp = dayGroupDraft.groups.find(g => g.id === groupId);
       let changed = false;
       if (grp) {
-        const clean = String(rawName || '').replace(/[ \s]+/g, ' ').trim();
+        const clean = String(rawName || '').replace(/[\u00A0\s]+/g, ' ').trim();
         if (clean && clean !== grp.name) {
           grp.name = clean;
           changed = true;
@@ -2981,6 +3268,42 @@
       if (dayGroupDraft.iso) {
         scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
       }
+    }
+
+    function stepDayGroupOrder_(groupId, direction) {
+      const idx = dayGroupDraft.groups.findIndex(g => g.id === groupId);
+      if (idx === -1) return false;
+      const targetIdx = idx + direction;
+      if (targetIdx < 0 || targetIdx >= dayGroupDraft.groups.length) return false;
+      const [moved] = dayGroupDraft.groups.splice(idx, 1);
+      dayGroupDraft.groups.splice(targetIdx, 0, moved);
+      renderCalDayModalContent_();
+      if (dayGroupDraft.iso) {
+        scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
+      }
+      return true;
+    }
+
+    function moveDayGroupToPosition_(groupId, insertBeforeGroupId = null) {
+      const oldIdx = dayGroupDraft.groups.findIndex(g => g.id === groupId);
+      if (oldIdx === -1) return false;
+      if (insertBeforeGroupId === groupId) return false;
+      const oldIds = dayGroupDraft.groups.map(g => g.id);
+      const [moved] = dayGroupDraft.groups.splice(oldIdx, 1);
+      if (insertBeforeGroupId) {
+        const beforeIdx = dayGroupDraft.groups.findIndex(g => g.id === insertBeforeGroupId);
+        if (beforeIdx >= 0) dayGroupDraft.groups.splice(beforeIdx, 0, moved);
+        else dayGroupDraft.groups.push(moved);
+      } else {
+        dayGroupDraft.groups.push(moved);
+      }
+      const newIds = dayGroupDraft.groups.map(g => g.id);
+      if (arraysEqual_(oldIds, newIds)) return false;
+      renderCalDayModalContent_();
+      if (dayGroupDraft.iso) {
+        scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
+      }
+      return true;
     }
 
     function arraysEqual_(a, b) {
@@ -3101,6 +3424,7 @@
       const isBao = ev.status === 'bao_date';
       const isHet = ev.status === 'het';
       const itemKey = getDayItemGroupKey_(ev);
+      const btEntry = (state.baoTruocMap || {})[itemKey];
       const isSortActive = showDragHandle && dayGroupDraft.activeSortKey === itemKey;
       const idx = meta && typeof meta.index === 'number' ? meta.index : 0;
       const total = meta && typeof meta.total === 'number' ? meta.total : 1;
@@ -3108,6 +3432,18 @@
       const canUp = idx > 0;
       const canDown = idx < total - 1;
       const hasGroups = dayGroupDraft.groups.length > 0;
+
+      const btBtnHtml = btEntry && btEntry.days > 0
+        ? `<button data-bt-key="${escapeHtml(itemKey)}" type="button" title="Chỉnh sửa hoặc bỏ Báo trước"
+            class="btn-open-bao-truoc inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-500 bg-emerald-100/90 hover:bg-emerald-200/80 text-emerald-900 text-[10px] font-bold transition active:scale-95">
+            ${getBaoTruocIconSvg_(12)}
+            <span>Trước ${btEntry.days}ng (${escapeHtml(formatDisplayDate(btEntry.notifyDateIso).slice(0, 5))})</span>
+          </button>`
+        : `<button data-bt-key="${escapeHtml(itemKey)}" type="button" title="Nhập số ngày báo trước để đưa vào tab Báo trước"
+            class="btn-open-bao-truoc inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-700 text-[10px] font-bold shadow-2xs transition active:scale-95">
+            ${getBaoTruocIconSvg_(12)}
+            <span>Báo trước</span>
+          </button>`;
 
       return `
         <div data-item-key="${escapeHtml(itemKey)}" data-container-id="${escapeHtml(containerId)}"
@@ -3120,10 +3456,13 @@
               </div>
             ` : ''}
             <div class="min-w-0 flex-1">
-              <span class="text-[10px] font-bold ${isRed ? 'bg-rose-600' : 'bg-emerald-600'} text-white px-1.5 py-0.5 rounded">
-                ${isRed ? 'BÁO DATE' : 'BÁO MAIL'}
-              </span>
-              ${ev._pendingSync ? `<span class="ml-1 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded animate-pulse">Đang lưu...</span>` : ''}
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-[10px] font-bold ${isRed ? 'bg-rose-600' : 'bg-emerald-600'} text-white px-1.5 py-0.5 rounded">
+                  ${isRed ? 'BÁO DATE' : 'BÁO MAIL'}
+                </span>
+                ${btBtnHtml}
+                ${ev._pendingSync ? `<span class="text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded animate-pulse">Đang lưu...</span>` : ''}
+              </div>
               <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBao ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
               <div class="text-[11px] text-slate-600">HSD: ${escapeHtml(ev.hsdDisplay)} ${ev.category ? '• ' + escapeHtml(ev.category) : ''}</div>
             </div>
@@ -3168,6 +3507,140 @@
           ` : ''}
         </div>
       `;
+    }
+
+    function bindDayGroupCardDragAndDrop_(listEl) {
+      if (dayGroupDraft.groups.length < 2) return;
+      const groupsWrap = listEl.querySelector('[data-day-groups-wrapper]');
+      if (!groupsWrap) return;
+
+      groupsWrap.querySelectorAll('[data-group-card-id]').forEach(groupCardEl => {
+        const handleEl = groupCardEl.querySelector('.grp-drag-handle');
+        if (!handleEl) return;
+
+        handleEl.addEventListener('pointerdown', (startEvent) => {
+          if (startEvent.pointerType === 'mouse' && startEvent.button !== 0) return;
+          startEvent.stopPropagation();
+          if (startEvent.cancelable) startEvent.preventDefault();
+
+          const groupId = groupCardEl.dataset.groupCardId;
+          if (!groupId) return;
+          const pointerId = startEvent.pointerId;
+          const startX = startEvent.clientX;
+          const startY = startEvent.clientY;
+          let lastClientY = startY;
+          let dragging = false;
+          let ghostEl = null;
+          let indicatorEl = null;
+          let offsetX = 0;
+          let offsetY = 0;
+          let dropBeforeGroupId = null;
+          let scrollRaf = null;
+
+          const clearIndicator = () => {
+            if (indicatorEl && indicatorEl.parentNode) indicatorEl.parentNode.removeChild(indicatorEl);
+            indicatorEl = null;
+            dropBeforeGroupId = null;
+          };
+
+          const stopScroll = () => {
+            if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = null; }
+          };
+
+          const runScroll = () => {
+            if (!dragging) { scrollRaf = null; return; }
+            const r = listEl.getBoundingClientRect();
+            const edge = 56;
+            if (lastClientY < r.top + edge) listEl.scrollTop -= Math.max(4, Math.round(((r.top + edge) - lastClientY) / 4));
+            else if (lastClientY > r.bottom - edge) listEl.scrollTop += Math.max(4, Math.round((lastClientY - (r.bottom - edge)) / 4));
+            scrollRaf = requestAnimationFrame(runScroll);
+          };
+
+          const updateGroupIndicator = (clientY) => {
+            const siblings = Array.from(groupsWrap.children).filter(
+              ch => ch.dataset && ch.dataset.groupCardId && ch !== groupCardEl
+            );
+            let beforeEl = null;
+            for (let i = 0; i < siblings.length; i++) {
+              const rect = siblings[i].getBoundingClientRect();
+              if (clientY < rect.top + rect.height / 2) {
+                beforeEl = siblings[i];
+                break;
+              }
+            }
+            dropBeforeGroupId = beforeEl ? beforeEl.dataset.groupCardId : null;
+            if (!indicatorEl) {
+              indicatorEl = document.createElement('div');
+              indicatorEl.className = 'drop-indicator-line';
+            }
+            if (beforeEl) {
+              if (indicatorEl.parentNode !== groupsWrap || indicatorEl.nextSibling !== beforeEl) {
+                groupsWrap.insertBefore(indicatorEl, beforeEl);
+              }
+            } else {
+              if (indicatorEl.parentNode !== groupsWrap || groupsWrap.lastElementChild !== indicatorEl) {
+                groupsWrap.appendChild(indicatorEl);
+              }
+            }
+          };
+
+          const onMove = (ev) => {
+            if (ev.pointerId !== pointerId) return;
+            lastClientY = ev.clientY;
+            if (!dragging) {
+              if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
+              dragging = true;
+              const rect = groupCardEl.getBoundingClientRect();
+              offsetX = startX - rect.left;
+              offsetY = startY - rect.top;
+              ghostEl = groupCardEl.cloneNode(true);
+              ghostEl.classList.add('drag-ghost');
+              ghostEl.style.width = `${rect.width}px`;
+              ghostEl.style.maxHeight = '160px';
+              ghostEl.style.overflow = 'hidden';
+              ghostEl.style.left = `${rect.left}px`;
+              ghostEl.style.top = `${rect.top}px`;
+              document.body.appendChild(ghostEl);
+              groupCardEl.classList.add('drag-source-hidden');
+              if (!scrollRaf) scrollRaf = requestAnimationFrame(runScroll);
+            }
+            if (ev.cancelable) ev.preventDefault();
+            if (ghostEl) {
+              ghostEl.style.left = `${ev.clientX - offsetX}px`;
+              ghostEl.style.top = `${ev.clientY - offsetY}px`;
+            }
+            updateGroupIndicator(ev.clientY);
+          };
+
+          const cleanup = (ev) => {
+            if (ev && ev.pointerId !== pointerId) return;
+            stopScroll();
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onCancel);
+            groupCardEl.classList.remove('drag-source-hidden');
+            if (ghostEl && ghostEl.parentNode) ghostEl.parentNode.removeChild(ghostEl);
+            ghostEl = null;
+            clearIndicator();
+          };
+
+          const onUp = (ev) => {
+            if (ev.pointerId !== pointerId) return;
+            const targetBefore = dropBeforeGroupId;
+            const wasDragging = dragging;
+            cleanup(ev);
+            if (wasDragging) {
+              moveDayGroupToPosition_(groupId, targetBefore);
+            }
+          };
+
+          const onCancel = (ev) => cleanup(ev);
+
+          window.addEventListener('pointermove', onMove, { passive: false });
+          window.addEventListener('pointerup', onUp);
+          window.addEventListener('pointercancel', onCancel);
+        });
+      });
     }
 
     function bindDayCardDragAndDrop_(listEl) {
@@ -3389,40 +3862,103 @@
     function renderCalDayModalContent_() {
       const iso = dayGroupDraft.iso;
       const dedupedItems = dayGroupDraft.items || [];
+      const btItems = dayGroupDraft.baoTruocItems || [];
       const listEl = document.getElementById('calDayModalList');
       const hasGroups = dayGroupDraft.groups.length > 0;
       const showHandles = hasGroups || dedupedItems.length > 1;
+      const canReorderGroups = dayGroupDraft.groups.length > 1;
 
       document.getElementById('calDayModalTitle').textContent = `Ngày ${formatDisplayDate(iso)}`;
-      document.getElementById('calDayModalSubtitle').textContent = hasGroups
-        ? `${dedupedItems.length} sản phẩm • ${dayGroupDraft.groups.length} nhóm (kéo hoặc bấm ⋮⋮ để sắp xếp)`
-        : (dedupedItems.length > 1
-          ? `${dedupedItems.length} sản phẩm (kéo hoặc bấm ⋮⋮ để sắp xếp)`
-          : `${dedupedItems.length} sản phẩm`);
+      const subParts = [];
+      if (dedupedItems.length > 0) subParts.push(`${dedupedItems.length} sản phẩm`);
+      if (btItems.length > 0) subParts.push(`${btItems.length} báo trước`);
+      if (hasGroups) subParts.push(`${dayGroupDraft.groups.length} nhóm`);
+      document.getElementById('calDayModalSubtitle').textContent = subParts.join(' • ') + (showHandles ? ' (kéo hoặc bấm ⋮⋮ để sắp xếp)' : '');
       updateDayGroupToolbarUI_();
 
       const itemByKey = {};
       dedupedItems.forEach(ev => {
         itemByKey[getDayItemGroupKey_(ev)] = ev;
       });
+      btItems.forEach(it => {
+        if (!itemByKey[it.itemKey]) itemByKey[it.itemKey] = it.ev;
+      });
 
       const assignedKeys = new Set();
       let html = '';
 
+      if (btItems.length > 0) {
+        html += `
+          <div class="rounded-2xl border-2 border-emerald-300 bg-emerald-50/70 p-2.5 space-y-2">
+            <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-emerald-200/80">
+              <div class="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
+                ${getBaoTruocIconSvg_(15)}
+                <span>Báo trước ngày ${escapeHtml(formatDisplayDate(iso))}</span>
+              </div>
+              <span class="text-[10px] font-bold text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded-full">${btItems.length} SP</span>
+            </div>
+            <div class="space-y-2">
+              ${btItems.map(it => {
+                const ev = it.ev;
+                const isRed = ev.type === 'red';
+                const isBao = ev.status === 'bao_date';
+                const isHet = ev.status === 'het';
+                return `
+                  <div class="bg-white border border-emerald-200 rounded-2xl p-2.5 flex items-center justify-between gap-2">
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="text-[10px] font-bold ${isRed ? 'bg-rose-600' : 'bg-emerald-600'} text-white px-1.5 py-0.5 rounded">${isRed ? 'BÁO DATE' : 'BÁO MAIL'}</span>
+                        <button data-bt-key="${escapeHtml(it.itemKey)}" type="button"
+                          class="btn-open-bao-truoc inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-400 bg-emerald-50 text-emerald-800 text-[10px] font-bold">
+                          ${getBaoTruocIconSvg_(11)}
+                          <span>Trước ${it.days}ng</span>
+                        </button>
+                      </div>
+                      <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBao ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
+                      <div class="text-[11px] text-slate-600">HSD gốc: <strong>${escapeHtml(ev.hsdDisplay || formatDisplayDate(ev.dateIso))}</strong> ${ev.category ? '• ' + escapeHtml(ev.category) : ''}</div>
+                    </div>
+                    <div class="flex flex-col gap-1 shrink-0">
+                      <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="${ev.type}" data-st="bao_date" type="button"
+                        class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
+                        ${ev.type === 'green' ? 'Báo mail' : 'Báo date'}
+                      </button>
+                      ${isRed ? `
+                        <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="het" type="button"
+                          class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isHet ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-rose-200 text-rose-700'}">
+                          Hết
+                        </button>
+                      ` : ''}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }
+
       if (hasGroups) {
-        dayGroupDraft.groups.forEach(grp => {
+        html += `<div data-day-groups-wrapper="true" class="space-y-2.5">`;
+        dayGroupDraft.groups.forEach((grp, gIdx) => {
           const grpItems = [];
           (grp.itemKeys || []).forEach(k => {
-            if (itemByKey[k] && !assignedKeys.has(k)) {
+            if (itemByKey[k] && !assignedKeys.has(k) && dedupedItems.some(ev => getDayItemGroupKey_(ev) === k)) {
               assignedKeys.add(k);
               grpItems.push(itemByKey[k]);
             }
           });
           const isEditing = dayGroupDraft.editingGroupId === grp.id;
+          const canGrpUp = gIdx > 0;
+          const canGrpDown = gIdx < dayGroupDraft.groups.length - 1;
           html += `
-            <div data-drop-group-id="${escapeHtml(grp.id)}"
+            <div data-drop-group-id="${escapeHtml(grp.id)}" data-group-card-id="${escapeHtml(grp.id)}"
               class="rounded-2xl border-2 border-dashed border-blue-300 bg-white p-2.5 space-y-2 transition">
-              <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+              <div class="flex items-center justify-between gap-1.5 pb-1.5 border-b border-slate-100">
+                ${canReorderGroups ? `
+                  <div class="grp-drag-handle p-1 -ml-1 rounded-lg text-slate-400 hover:text-[#1a73e8] hover:bg-blue-50 shrink-0 flex items-center justify-center" title="Giữ và kéo để đổi thứ tự nhóm">
+                    <i data-lucide="grip-vertical" class="w-4 h-4"></i>
+                  </div>
+                ` : ''}
                 ${isEditing ? `
                   <div class="flex items-center gap-1.5 flex-1 min-w-0">
                     <input id="grpNameInput_${escapeHtml(grp.id)}" type="text" value="${escapeHtml(grp.name)}" maxlength="60" placeholder="Nhập tên nhóm..."
@@ -3441,6 +3977,16 @@
                   </button>
                 `}
                 <div class="flex items-center gap-1 shrink-0">
+                  ${canReorderGroups ? `
+                    <button data-move-grp-up="${escapeHtml(grp.id)}" type="button" ${!canGrpUp ? 'disabled' : ''} title="Đưa nhóm lên trên"
+                      class="btn-move-grp-up p-1 rounded-lg border transition ${canGrpUp ? 'bg-slate-50 hover:bg-blue-50 text-[#1a73e8] border-blue-200' : 'bg-slate-50 text-slate-300 border-slate-200 cursor-not-allowed'}">
+                      <i data-lucide="chevron-up" class="w-3.5 h-3.5"></i>
+                    </button>
+                    <button data-move-grp-down="${escapeHtml(grp.id)}" type="button" ${!canGrpDown ? 'disabled' : ''} title="Đưa nhóm xuống dưới"
+                      class="btn-move-grp-down p-1 rounded-lg border transition ${canGrpDown ? 'bg-slate-50 hover:bg-blue-50 text-[#1a73e8] border-blue-200' : 'bg-slate-50 text-slate-300 border-slate-200 cursor-not-allowed'}">
+                      <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i>
+                    </button>
+                  ` : ''}
                   <span class="text-[10px] font-bold text-[#1a73e8] bg-blue-50 px-2 py-0.5 rounded-full">${grpItems.length} SP</span>
                   <button data-del-grp="${escapeHtml(grp.id)}" type="button" title="Xóa ô nhóm (giữ nguyên sản phẩm)"
                     class="btn-del-grp p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition">
@@ -3457,6 +4003,7 @@
             </div>
           `;
         });
+        html += `</div>`;
       }
 
       const ungroupedItems = getVisibleOrderedUngroupedItems_(dedupedItems, assignedKeys);
@@ -3476,7 +4023,7 @@
             </div>
           </div>
         `;
-      } else {
+      } else if (ungroupedItems.length > 0) {
         html += `
           <div data-drop-group-id="__ungrouped__" data-group-items-list="true" class="space-y-2 rounded-2xl transition">
             ${ungroupedItems.map((ev, idx) => renderDayProductCardHtml_(ev, showHandles, { containerId: '__ungrouped__', index: idx, total: ungroupedItems.length })).join('')}
@@ -3488,6 +4035,25 @@
 
       listEl.querySelectorAll('.btn-status-chk').forEach(b => {
         b.addEventListener('click', () => toggleIndependentStatus(b.dataset.recId, b.dataset.evType, b.dataset.st));
+      });
+      listEl.querySelectorAll('.btn-open-bao-truoc').forEach(b => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const evObj = itemByKey[b.dataset.btKey];
+          if (evObj) openBaoTruocModal_(evObj);
+        });
+      });
+      listEl.querySelectorAll('.btn-move-grp-up').forEach(b => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          stepDayGroupOrder_(b.dataset.moveGrpUp, -1);
+        });
+      });
+      listEl.querySelectorAll('.btn-move-grp-down').forEach(b => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          stepDayGroupOrder_(b.dataset.moveGrpDown, 1);
+        });
       });
       listEl.querySelectorAll('.btn-quick-sort-up').forEach(b => {
         b.addEventListener('click', (e) => {
@@ -3558,11 +4124,12 @@
         b.addEventListener('click', () => deleteDayGroup_(b.dataset.delGrp));
       });
 
+      bindDayGroupCardDragAndDrop_(listEl);
       bindDayCardDragAndDrop_(listEl);
       if (window.lucide) lucide.createIcons();
     }
 
-    function openCalDayModal(iso, items) {
+    function openCalDayModal(iso, items, btItems = []) {
       const seenModalKeys = {};
       const dedupedItems = (items || []).filter(ev => {
         const k = `${ev.type}|${normalizeComparableCode_(ev.barcode) || normalizeComparableName_(ev.name)}|${ev.dateIso}|${ev.hsdIso}`;
@@ -3582,65 +4149,177 @@
           : ((dayGroupDraft.groups.length > 0 || dayGroupDraft.ungroupedOrder.length > 0) ? 'saved' : 'idle');
       }
       dayGroupDraft.items = dedupedItems;
+      dayGroupDraft.baoTruocItems = Array.isArray(btItems) ? btItems : [];
       renderCalDayModalContent_();
       document.getElementById('calDayModal').classList.remove('hidden');
     }
 
     function renderHistory() {
+      updateExcelFilterButtonLabels_();
       const q = (el.historySearch.value || '').trim().toLowerCase();
+
+      const allBtEntries = getBaoTruocEntriesList_().filter(it => matchesSelectedCategories_(it.ev.category));
+      const pendingBtEntries = allBtEntries.filter(it => !(it.ev.status || ''));
       const catMatchedHistory = state.history.filter(r => matchesSelectedCategories_(r.category));
-      const greenCount = catMatchedHistory.filter(r => r.isReturnable).length;
-      const redCount = catMatchedHistory.length - greenCount;
-      el.histCountAll.textContent = `(${catMatchedHistory.length})`;
-      el.histCountGreen.textContent = `(${greenCount})`;
-      el.histCountRed.textContent = `(${redCount})`;
+
+      el.histCountAll.textContent = `(${allBtEntries.length})`;
+      el.histCountGreen.textContent = `(${pendingBtEntries.length})`;
+      el.histCountRed.textContent = `(${catMatchedHistory.length})`;
 
       document.querySelectorAll('.hist-filter-btn').forEach(btn => {
         const mode = btn.dataset.histFilter;
         const active = mode === state.histFilter;
-        if (mode === 'all') {
-          btn.className = active ? 'hist-filter-btn py-1.5 rounded-xl bg-[#1a73e8] text-white' : 'hist-filter-btn py-1.5 rounded-xl bg-white border border-slate-200 text-slate-600';
-        } else if (mode === 'green') {
+        if (mode === 'bao_truoc') {
           btn.className = active ? 'hist-filter-btn py-1.5 rounded-xl bg-emerald-600 text-white' : 'hist-filter-btn py-1.5 rounded-xl bg-emerald-50 text-emerald-700';
+        } else if (mode === 'pending') {
+          btn.className = active ? 'hist-filter-btn py-1.5 rounded-xl bg-amber-600 text-white' : 'hist-filter-btn py-1.5 rounded-xl bg-amber-50 text-amber-800';
         } else {
-          btn.className = active ? 'hist-filter-btn py-1.5 rounded-xl bg-rose-600 text-white' : 'hist-filter-btn py-1.5 rounded-xl bg-rose-50 text-rose-700';
+          btn.className = active ? 'hist-filter-btn py-1.5 rounded-xl bg-[#1a73e8] text-white' : 'hist-filter-btn py-1.5 rounded-xl bg-white border border-slate-200 text-slate-600';
         }
       });
 
-      updateExcelFilterButtonLabels_();
-      const filtered = state.history.filter(r => {
-        if (!matchesSelectedCategories_(r.category)) return false;
-        if (state.histFilter === 'green' && !r.isReturnable) return false;
-        if (state.histFilter === 'red' && r.isReturnable) return false;
-        return r.name.toLowerCase().includes(q) || r.barcode.includes(q) || (r.category || '').toLowerCase().includes(q);
-      });
+      if (state.histFilter === 'all_records') {
+        const filtered = catMatchedHistory.filter(r => {
+          return r.name.toLowerCase().includes(q) || r.barcode.includes(q) || (r.category || '').toLowerCase().includes(q) || (r.hsdDisplay || '').includes(q);
+        });
+        if (filtered.length === 0) {
+          el.historyList.innerHTML = `<div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">Chưa có dữ liệu của bạn.</div>`;
+          return;
+        }
+        el.historyList.innerHTML = filtered.map(r => `
+          <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200 flex justify-between items-start gap-2">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-[10px] font-semibold ${r.isReturnable ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'} px-1.5 py-0.5 rounded">
+                  ${r.isReturnable ? 'Xuất trả: ' + escapeHtml(r.retDisplay) : 'Báo date'}
+                </span>
+                ${r.category ? `<span class="text-[10px] font-semibold bg-blue-50 text-[#1a73e8] border border-blue-200 px-1.5 py-0.5 rounded">${escapeHtml(r.category)}</span>` : ''}
+                ${r._pendingSync ? `<span class="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded animate-pulse">Đang lưu...</span>` : ''}
+              </div>
+              <h3 class="text-xs font-bold text-slate-900 mt-1">${escapeHtml(r.name)}</h3>
+              <p class="text-[11px] font-mono text-slate-500">Mã: ${escapeHtml(r.barcode)} • HSD: ${escapeHtml(r.hsdDisplay)}</p>
+            </div>
+            <button data-del-rec="${escapeHtml(r.id)}" class="btn-del-item p-1.5 text-slate-400 hover:text-rose-600 rounded-lg" title="Xóa bản ghi">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+          </div>
+        `).join('');
 
-      if (filtered.length === 0) {
-        el.historyList.innerHTML = `<div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">Chưa có dữ liệu của bạn.</div>`;
+        el.historyList.querySelectorAll('.btn-del-item').forEach(btn => {
+          btn.addEventListener('click', () => deleteRecord(btn.dataset.delRec, btn));
+        });
+        if (window.lucide) lucide.createIcons();
         return;
       }
 
-      el.historyList.innerHTML = filtered.map(r => `
-        <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200 flex justify-between items-start gap-2">
-          <div class="min-w-0">
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="text-[10px] font-semibold ${r.isReturnable ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'} px-1.5 py-0.5 rounded">
-                ${r.isReturnable ? 'Xuất trả: ' + escapeHtml(r.retDisplay) : 'Báo date'}
-              </span>
-              ${r.category ? `<span class="text-[10px] font-semibold bg-blue-50 text-[#1a73e8] border border-blue-200 px-1.5 py-0.5 rounded">${escapeHtml(r.category)}</span>` : ''}
-              ${r._pendingSync ? `<span class="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded animate-pulse">Đang lưu...</span>` : ''}
-            </div>
-            <h3 class="text-xs font-bold text-slate-900 mt-1">${escapeHtml(r.name)}</h3>
-            <p class="text-[11px] font-mono text-slate-500">Mã: ${escapeHtml(r.barcode)} • HSD: ${escapeHtml(r.hsdDisplay)}</p>
-          </div>
-          <button data-del-rec="${escapeHtml(r.id)}" class="btn-del-item p-1.5 text-slate-400 hover:text-rose-600 rounded-lg">
-            <i data-lucide="trash-2" class="w-4 h-4"></i>
-          </button>
-        </div>
-      `).join('');
+      // Chế độ "Báo trước" hoặc "Chưa xử lý": sắp xếp theo thứ tự ngày tăng dần (VD: 15/12, 17/12, 19/12, 20/12, 21/12...)
+      const sourceEntries = state.histFilter === 'pending' ? pendingBtEntries : allBtEntries;
+      const filteredEntries = sourceEntries.filter(it => {
+        if (!q) return true;
+        const notifyDisp = formatDisplayDate(it.notifyDateIso);
+        return (it.ev.name || '').toLowerCase().includes(q)
+          || (it.ev.barcode || '').includes(q)
+          || (it.ev.category || '').toLowerCase().includes(q)
+          || notifyDisp.includes(q)
+          || (it.ev.hsdDisplay || '').includes(q);
+      });
 
-      el.historyList.querySelectorAll('.btn-del-item').forEach(btn => {
-        btn.addEventListener('click', () => deleteRecord(btn.dataset.delRec, btn));
+      if (filteredEntries.length === 0) {
+        el.historyList.innerHTML = `
+          <div class="bg-white rounded-2xl border border-dashed border-emerald-300 p-7 text-center space-y-2">
+            <div class="mx-auto w-10 h-10 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center">
+              ${getBaoTruocIconSvg_(22)}
+            </div>
+            <div class="text-xs font-bold text-slate-800">${state.histFilter === 'pending' ? 'Không còn sản phẩm báo trước nào chưa xử lý.' : 'Chưa có sản phẩm nào trong mục Báo trước.'}</div>
+            <p class="text-[11px] text-slate-500">Mở một ngày trên <strong>Lịch</strong>, bấm nút <strong>Báo trước</strong> cạnh nhãn <strong>BÁO DATE</strong> để nhập số ngày báo trước.</p>
+          </div>
+        `;
+        return;
+      }
+
+      const groupedByNotifyDate = {};
+      const sortedNotifyDates = [];
+      const entryByKey = {};
+      filteredEntries.forEach(it => {
+        entryByKey[it.itemKey] = it.ev;
+        if (!groupedByNotifyDate[it.notifyDateIso]) {
+          groupedByNotifyDate[it.notifyDateIso] = [];
+          sortedNotifyDates.push(it.notifyDateIso);
+        }
+        groupedByNotifyDate[it.notifyDateIso].push(it);
+      });
+      sortedNotifyDates.sort((a, b) => a.localeCompare(b));
+
+      el.historyList.innerHTML = sortedNotifyDates.map(notifyIso => {
+        const list = groupedByNotifyDate[notifyIso];
+        const diff = diffDaysFromToday(notifyIso);
+        const relTag = diff === 0
+          ? `<span class="text-[10px] font-bold bg-emerald-600 text-white px-2 py-0.5 rounded-full">Hôm nay</span>`
+          : diff > 0
+            ? `<span class="text-[10px] font-semibold bg-blue-50 text-[#1a73e8] border border-blue-200 px-2 py-0.5 rounded-full">Còn ${diff} ngày</span>`
+            : `<span class="text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-full">Quá ${Math.abs(diff)} ngày</span>`;
+
+        const cardsHtml = list.map(it => {
+          const ev = it.ev;
+          const isRed = ev.type === 'red';
+          const isBao = ev.status === 'bao_date';
+          const isHet = ev.status === 'het';
+          return `
+            <div class="${isRed ? 'bg-rose-50/90 border-rose-200' : 'bg-emerald-50/90 border-emerald-200'} border rounded-2xl p-2.5 flex items-center justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="text-[10px] font-bold ${isRed ? 'bg-rose-600' : 'bg-emerald-600'} text-white px-1.5 py-0.5 rounded">
+                    ${isRed ? 'BÁO DATE' : 'BÁO MAIL'}
+                  </span>
+                  <button data-bt-edit-key="${escapeHtml(it.itemKey)}" type="button" title="Đổi số ngày báo trước hoặc bỏ báo trước"
+                    class="btn-bt-tab-edit inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-400 bg-white hover:bg-emerald-50 text-emerald-800 text-[10px] font-bold transition">
+                    ${getBaoTruocIconSvg_(11)}
+                    <span>Trước ${it.days}ng</span>
+                  </button>
+                  ${ev.category ? `<span class="text-[10px] font-semibold bg-white text-[#1a73e8] border border-blue-200 px-1.5 py-0.5 rounded">${escapeHtml(ev.category)}</span>` : ''}
+                </div>
+                <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBao ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
+                <div class="text-[11px] text-slate-600">HSD: <strong>${escapeHtml(ev.hsdDisplay || formatDisplayDate(ev.dateIso))}</strong>${ev.barcode ? ' • <span class="font-mono">' + escapeHtml(ev.barcode) + '</span>' : ''}</div>
+              </div>
+              <div class="flex flex-col gap-1 shrink-0">
+                <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="${ev.type}" data-st="bao_date" type="button"
+                  class="btn-bt-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700'}">
+                  ${ev.type === 'green' ? 'Báo mail' : 'Báo date'}
+                </button>
+                ${isRed ? `
+                  <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="het" type="button"
+                    class="btn-bt-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isHet ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-rose-200 text-rose-700'}">
+                    Hết
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div class="bg-white rounded-2xl border border-emerald-200/90 shadow-sm overflow-hidden">
+            <div class="bg-emerald-50/80 border-b border-emerald-100 px-3 py-2 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                ${getBaoTruocIconSvg_(15)}
+                <span class="text-xs font-bold text-slate-900">Ngày ${escapeHtml(formatDisplayDate(notifyIso))}</span>
+                ${relTag}
+              </div>
+              <span class="text-[10px] font-bold text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded-full shrink-0">${list.length} SP</span>
+            </div>
+            <div class="p-2.5 space-y-2">${cardsHtml}</div>
+          </div>
+        `;
+      }).join('');
+
+      el.historyList.querySelectorAll('.btn-bt-status-chk').forEach(b => {
+        b.addEventListener('click', () => toggleIndependentStatus(b.dataset.recId, b.dataset.evType, b.dataset.st));
+      });
+      el.historyList.querySelectorAll('.btn-bt-tab-edit').forEach(b => {
+        b.addEventListener('click', () => {
+          const evObj = entryByKey[b.dataset.btEditKey];
+          if (evObj) openBaoTruocModal_(evObj);
+        });
       });
       if (window.lucide) lucide.createIcons();
     }
@@ -4211,7 +4890,8 @@
         { id: 'userAccountModal', close: () => document.getElementById('userAccountModal')?.classList.add('hidden') },
         { id: 'notifyModal', close: () => document.getElementById('notifyModal')?.classList.add('hidden') },
         { id: 'excelFilterModal', close: () => document.getElementById('excelFilterModal')?.classList.add('hidden') },
-        { id: 'addMasterBarcodeModal', close: closeAddMasterModal_ }
+        { id: 'addMasterBarcodeModal', close: closeAddMasterModal_ },
+        { id: 'baoTruocModal', close: closeBaoTruocModal_ }
       ];
       backdropBindings.forEach(({ id, close }) => {
         const modalEl = document.getElementById(id);
@@ -4224,6 +4904,68 @@
 
     document.querySelectorAll('.cal-filter-btn').forEach(btn => {
       btn.addEventListener('click', () => { state.calFilter = btn.dataset.calFilter; renderCalendarView(); });
+    });
+
+
+    document.getElementById('btnCloseBaoTruocModal')?.addEventListener('click', closeBaoTruocModal_);
+    document.getElementById('btnCancelBaoTruoc')?.addEventListener('click', closeBaoTruocModal_);
+    document.getElementById('baoTruocDaysInput')?.addEventListener('input', (e) => {
+      const digits = e.target.value.replace(/\D/g, '');
+      if (e.target.value !== digits) e.target.value = digits;
+      setSavedLastBaoTruocDays_(digits);
+      updateBaoTruocPreview_();
+    });
+    document.querySelectorAll('.bt-preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const inp = document.getElementById('baoTruocDaysInput');
+        if (!inp) return;
+        inp.value = btn.dataset.btDays || '';
+        setSavedLastBaoTruocDays_(inp.value);
+        updateBaoTruocPreview_();
+      });
+    });
+    document.getElementById('btnRemoveBaoTruoc')?.addEventListener('click', () => {
+      if (!baoTruocModalState.itemKey) return;
+      const key = baoTruocModalState.itemKey;
+      persistBaoTruocChange_(key, 0, '');
+      closeBaoTruocModal_();
+      renderNavigation();
+      showToast('Đã bỏ khỏi mục Báo trước');
+    });
+    document.getElementById('baoTruocForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const inp = document.getElementById('baoTruocDaysInput');
+      const errEl = document.getElementById('baoTruocErrorBox');
+      const ev = baoTruocModalState.ev;
+      const itemKey = baoTruocModalState.itemKey;
+      if (!ev || !itemKey || !inp) return;
+
+      const raw = inp.value.replace(/\D/g, '');
+      const days = parseInt(raw, 10);
+      if (!Number.isInteger(days) || days <= 0) {
+        if (errEl) {
+          errEl.textContent = 'Vui lòng nhập số ngày báo trước lớn hơn 0.';
+          errEl.classList.remove('hidden');
+        }
+        inp.focus();
+        return;
+      }
+
+      const baseIso = ev.dateIso || ev.hsdIso || '';
+      const notifyDateIso = subtractDaysIso(baseIso, days);
+      if (!notifyDateIso) {
+        if (errEl) {
+          errEl.textContent = 'Không tính được ngày báo trước hợp lệ.';
+          errEl.classList.remove('hidden');
+        }
+        return;
+      }
+
+      setSavedLastBaoTruocDays_(String(days));
+      persistBaoTruocChange_(itemKey, days, notifyDateIso);
+      closeBaoTruocModal_();
+      renderNavigation();
+      showToast(`Đã đưa vào tab Báo trước (ngày ${formatDisplayDate(notifyDateIso)})`);
     });
 
     el.historySearch.addEventListener('input', renderHistory);

@@ -19,6 +19,7 @@ const SHEET_KO_XUAT_TRA = 'Ko Xuất trả';
 const SHEET_LICH = 'Lịch';
 const SHEET_DANH_MUC = 'Danh mục';
 const SHEET_NHOM_SP = 'Nhom_SanPham';
+const SHEET_BAO_TRUOC = 'Bao_Truoc';
 
 const ALIASES_XUAT_TRA = ['Xuất trả', 'Xuat tra', 'Xuat_Tra'];
 const ALIASES_KO_XUAT_TRA = ['Ko Xuất trả', 'Không xuất trả', 'ko xuất trả', 'Khong xuat tra', 'Ko_Xuat_Tra', 'Khong_Xuat_Tra'];
@@ -34,6 +35,7 @@ const HEADERS_XUAT_TRA = ['Barcode', 'Tên sản phẩm', 'Danh mục', 'Ngày d
 const HEADERS_KO_XUAT_TRA = ['Barcode', 'Tên sản phẩm', 'Danh mục', 'HSD', 'Trạng thái', 'User_ID'];
 const HEADERS_DANH_MUC = ['Tên danh mục', 'User_ID'];
 const HEADERS_NHOM_SP = ['User_ID', 'Date_Iso', 'Groups_Json', 'Updated_At'];
+const HEADERS_BAO_TRUOC = ['User_ID', 'Item_Key', 'Advance_Days', 'Notify_Date_Iso', 'Updated_At'];
 const HEADERS_MASTER_TRACUU = ['Vật tư', 'POS Article description', 'GTIN', 'Normal selling price', 'UOM'];
 
 const MASTER_CACHE_KEY = 'MASTER_TRACUU_MAP_V1';
@@ -902,6 +904,114 @@ function saveDayProductGroups(token, dateIsoRaw, groupsRaw) {
   }
 }
 
+
+// ==================== BÁO TRƯỚC (THEO USER_ID) ====================
+
+function getOrCreateBaoTruocSheet_(ss) {
+  let sheet = ss.getSheetByName(SHEET_BAO_TRUOC);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_BAO_TRUOC);
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, HEADERS_BAO_TRUOC.length).setValues([HEADERS_BAO_TRUOC]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function getUserBaoTruocMap_(ss, userId) {
+  const uid = normalizeUserId_(userId);
+  const result = {};
+  if (!uid) return result;
+  const sheet = ss.getSheetByName(SHEET_BAO_TRUOC);
+  if (!sheet || sheet.getLastRow() < 2) return result;
+
+  const numRows = sheet.getLastRow() - 1;
+  const vals = sheet.getRange(2, 1, numRows, Math.max(5, sheet.getLastColumn())).getValues();
+  for (let i = 0; i < vals.length; i++) {
+    if (!rowBelongsToUser_(vals[i][0], uid)) continue;
+    const itemKey = String(vals[i][1] || '').trim();
+    const days = parseInt(vals[i][2], 10);
+    const notifyDateIso = String(vals[i][3] || '').trim();
+    const updatedAt = String(vals[i][4] || '').trim();
+    if (!itemKey || !Number.isInteger(days) || days <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(notifyDateIso)) continue;
+    result[itemKey] = {
+      days: days,
+      notifyDateIso: notifyDateIso,
+      updatedAt: updatedAt
+    };
+  }
+  return result;
+}
+
+function saveBaoTruocItem(token, itemKeyRaw, advanceDaysRaw, notifyDateIsoRaw) {
+  const user = requireUserSession_(token);
+  const itemKey = String(itemKeyRaw || '').trim();
+  if (!itemKey) {
+    return { ok: false, message: 'Thiếu mã định danh sản phẩm.' };
+  }
+
+  const days = parseInt(advanceDaysRaw, 10);
+  const notifyDateIso = String(notifyDateIsoRaw || '').trim();
+  const isRemove = !Number.isInteger(days) || days <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(notifyDateIso);
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    throw new Error('Hệ thống đang bận lưu Báo trước, vui lòng thử lại sau 1 giây.');
+  }
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const tz = ss.getSpreadsheetTimeZone() || 'Asia/Ho_Chi_Minh';
+    const sheet = getOrCreateBaoTruocSheet_(ss);
+    const lastRow = sheet.getLastRow();
+    const matchedRows = [];
+
+    if (lastRow >= 2) {
+      const vals = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+      for (let i = 0; i < vals.length; i++) {
+        if (rowBelongsToUser_(vals[i][0], user.userId) && String(vals[i][1] || '').trim() === itemKey) {
+          matchedRows.push(i + 2);
+        }
+      }
+    }
+
+    if (isRemove) {
+      for (let i = matchedRows.length - 1; i >= 0; i--) {
+        sheet.deleteRow(matchedRows[i]);
+      }
+      return { ok: true, removed: true, itemKey: itemKey };
+    }
+
+    const updatedAt = Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy HH:mm');
+    const rowData = [user.userId, itemKey, String(days), notifyDateIso, updatedAt];
+    const rowFormats = ['@', '@', '@', '@', '@'];
+
+    if (matchedRows.length > 0) {
+      // Xóa các dòng trùng nếu có, giữ lại dòng đầu tiên để cập nhật
+      for (let i = matchedRows.length - 1; i >= 1; i--) {
+        sheet.deleteRow(matchedRows[i]);
+      }
+      sheet.getRange(matchedRows[0], 1, 1, 5).setNumberFormats([rowFormats]).setValues([rowData]);
+    } else {
+      const nextRow = sheet.getLastRow() + 1;
+      sheet.getRange(nextRow, 1, 1, 5).setNumberFormats([rowFormats]).setValues([rowData]);
+    }
+
+    return {
+      ok: true,
+      removed: false,
+      itemKey: itemKey,
+      entry: {
+        days: days,
+        notifyDateIso: notifyDateIso,
+        updatedAt: updatedAt
+      }
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 // ==================== CACHE MASTER_TRACUU (DÙNG CHUNG) ====================
 
 function clearMasterTraCuuCacheInternal_() {
@@ -1058,6 +1168,7 @@ function initializeMultiUserSchema() {
   const koXtSheet = getOrCreateSheet_(ss, SHEET_KO_XUAT_TRA, ALIASES_KO_XUAT_TRA, HEADERS_KO_XUAT_TRA);
   const dmSheet = getOrCreateDanhMucSheet_(ss);
   getOrCreateNhomSpSheet_(ss);
+  getOrCreateBaoTruocSheet_(ss);
   ensureUserIdColumn_(xtSheet);
   ensureUserIdColumn_(koXtSheet);
   ensureUserIdColumn_(dmSheet);
@@ -1348,6 +1459,7 @@ function buildInitialDataForUser_(ss, user, reload, skipMasterProducts) {
   saveUserDuplicateIndexToCache_(user.userId, buildDuplicateIndexFromRecords_(parsed.records));
   const categories = getAllCategoriesList_(user.userId, reload);
   const dayGroups = getUserDayGroups_(ss, user.userId);
+  const baoTruocMap = getUserBaoTruocMap_(ss, user.userId);
 
   let masterProducts = [];
   let masterInfo = null;
@@ -1416,6 +1528,7 @@ function buildInitialDataForUser_(ss, user, reload, skipMasterProducts) {
     calendarEvents: parsed.events,
     categories: categories,
     dayGroups: dayGroups,
+    baoTruocMap: baoTruocMap,
     masterInfo: masterInfo,
     masterWarning: masterWarning
   };
@@ -2640,7 +2753,8 @@ function doPost(e) {
       copyDefaultCategoriesForUser: copyDefaultCategoriesForUser,
       updateCustomCategory: updateCustomCategory,
       deleteCustomCategory: deleteCustomCategory,
-      saveDayProductGroups: saveDayProductGroups
+      saveDayProductGroups: saveDayProductGroups,
+      saveBaoTruocItem: saveBaoTruocItem
     };
 
     if (!allowed[action]) {
