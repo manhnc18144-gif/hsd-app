@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v31)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v32)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -2423,22 +2423,42 @@
         showToast('Sản phẩm đang lưu nền lên Google Sheets, vui lòng chờ 1 giây...', false, 1800);
         return false;
       }
-      const targetEv = state.calendarEvents.find(x => x.recordId === recordId && x.type === eventType);
+      const matchedEvs = state.calendarEvents.filter(x => x.recordId === recordId && x.type === eventType);
+      const targetEv = matchedEvs[0] || null;
       const prevStatus = targetEv ? (targetEv.status || '') : '';
       if (prevStatus === nextStatus) return true;
 
-      state.calendarEvents.forEach(ev => {
-        if (ev.recordId === recordId && ev.type === eventType) ev.status = nextStatus;
-      });
+      matchedEvs.forEach(ev => { ev.status = nextStatus; });
       state.history.forEach(rec => {
         if (rec.id === recordId) {
           if (eventType === 'green') rec.greenStatus = nextStatus;
           else rec.redStatus = nextStatus;
         }
       });
+
+      // Khi chuyển sang trạng thái "Hết", tự động xóa ngày báo trước, gỡ khỏi tab Báo trước & ẩn icon
+      const clearedBtKeys = [];
+      if (nextStatus === 'het') {
+        const btMap = state.baoTruocMap || {};
+        matchedEvs.forEach(ev => {
+          const k = getDayItemGroupKey_(ev);
+          if (k && btMap[k]) {
+            delete btMap[k];
+            if (!clearedBtKeys.includes(k)) clearedBtKeys.push(k);
+          }
+        });
+        if (clearedBtKeys.length > 0) {
+          const uid = state.user ? state.user.userId : '';
+          if (uid) saveLocalBaoTruocMap_(uid, btMap);
+          updateBaoTruocNavBadge_();
+        }
+      }
+
       renderNavigation();
 
       const r = state.history.find(x => x.id === recordId) || targetEv || {};
+      const itemKeyForMeta = clearedBtKeys[0] || (targetEv ? getDayItemGroupKey_(targetEv) : '');
+      const token = getAuthToken();
       google.script.run
         .withSuccessHandler((res) => {
           if (!res || res.ok !== true) {
@@ -2446,16 +2466,26 @@
             loadFromSheets(true);
             return;
           }
-          if (!opts.silentSuccess) showToast('Đã cập nhật trạng thái');
+          // Nếu server đang chạy bản Code.gs cũ chưa tự xóa Bao_Truoc trong updateEventStatus thì gọi saveBaoTruocItem để đồng bộ xóa
+          if (clearedBtKeys.length > 0 && !res.baoTruocCleared && token) {
+            clearedBtKeys.forEach(k => {
+              google.script.run.saveBaoTruocItem(token, k, 0, '');
+            });
+          }
+          if (!opts.silentSuccess) {
+            showToast(clearedBtKeys.length > 0 ? 'Đã chuyển sang Hết & xóa ngày báo trước' : 'Đã cập nhật trạng thái');
+          }
         })
         .withFailureHandler((err) => {
           showToast(err.message || 'Lỗi cập nhật trạng thái', true);
           loadFromSheets(true);
         })
-        .updateEventStatus(getAuthToken(), recordId, eventType, nextStatus, {
+        .updateEventStatus(token, recordId, eventType, nextStatus, {
           barcode: r.barcode || '',
           name: r.name || '',
-          hsdDisplay: r.hsdDisplay || ''
+          hsdDisplay: r.hsdDisplay || '',
+          itemKey: itemKeyForMeta,
+          itemKeys: clearedBtKeys
         });
       return true;
     }
@@ -2512,6 +2542,13 @@
             showToast('Không thể xóa bản ghi trên Sheets.', true);
             return;
           }
+          const removedEvs = state.calendarEvents.filter(x => x.recordId === recordId);
+          removedEvs.forEach(ev => {
+            const k = getDayItemGroupKey_(ev);
+            if (k && state.baoTruocMap && state.baoTruocMap[k]) {
+              persistBaoTruocChange_(k, 0, '');
+            }
+          });
           state.history = state.history.filter(x => x.id !== recordId);
           state.calendarEvents = state.calendarEvents.filter(x => x.recordId !== recordId);
           shiftRowIdsAfterDelete_(recordId);
@@ -2753,6 +2790,7 @@
       const seen = {};
       const entries = [];
       (state.calendarEvents || []).forEach(ev => {
+        if (ev.status === 'het') return;
         const key = getDayItemGroupKey_(ev);
         if (seen[key]) return;
         const bt = map[key];
@@ -2789,7 +2827,8 @@
     const baoTruocModalState = {
       ev: null,
       itemKey: '',
-      initialBaoDate: false
+      initialBaoDate: false,
+      initialStatus: ''
     };
 
     function updateBaoTruocPreview_() {
@@ -2819,6 +2858,7 @@
       baoTruocModalState.ev = ev;
       baoTruocModalState.itemKey = itemKey;
       baoTruocModalState.initialBaoDate = isBaoDate;
+      baoTruocModalState.initialStatus = ev.status || '';
 
       const modal = document.getElementById('baoTruocModal');
       const iconWrap = document.getElementById('baoTruocModalIcon');
@@ -2843,7 +2883,7 @@
         markChk.checked = isBaoDate;
       }
 
-      const existing = (state.baoTruocMap || {})[itemKey];
+      const existing = (ev.status === 'het') ? null : (state.baoTruocMap || {})[itemKey];
       if (existing && existing.days > 0) {
         inp.value = String(existing.days);
         if (removeBtn) removeBtn.classList.remove('hidden');
@@ -2862,6 +2902,7 @@
       baoTruocModalState.ev = null;
       baoTruocModalState.itemKey = '';
       baoTruocModalState.initialBaoDate = false;
+      baoTruocModalState.initialStatus = '';
       document.getElementById('baoTruocModal')?.classList.add('hidden');
     }
 
@@ -2954,8 +2995,9 @@
         const list = byDate[iso] || [];
         const isToday = iso === getTodayIso();
 
-        // Chỉ đếm các sản phẩm thuộc CHÍNH ô ngày này đã cài Báo trước
+        // Chỉ đếm các sản phẩm thuộc CHÍNH ô ngày này đã cài Báo trước (và chưa chuyển sang Hết)
         const btCountInDay = list.filter(ev => {
+          if (ev.status === 'het') return false;
           const bt = btMap[getDayItemGroupKey_(ev)];
           return Boolean(bt && bt.days > 0 && bt.notifyDateIso);
         }).length;
@@ -3457,7 +3499,7 @@
       const canDown = idx < total - 1;
       const hasGroups = dayGroupDraft.groups.length > 0;
 
-      const hasBt = Boolean(btEntry && btEntry.days > 0);
+      const hasBt = !isHet && Boolean(btEntry && btEntry.days > 0);
       const btBtnHtml = hasBt
         ? `<button data-bt-key="${escapeHtml(itemKey)}" type="button" title="Chỉnh sửa hoặc bỏ Báo trước"
             class="btn-open-bao-truoc inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-emerald-500 bg-emerald-100/90 hover:bg-emerald-200/80 text-emerald-900 text-[10px] font-bold transition active:scale-95">
@@ -3896,6 +3938,7 @@
       const canReorderGroups = dayGroupDraft.groups.length > 1;
       const btMap = state.baoTruocMap || {};
       const btCountInModal = dedupedItems.filter(ev => {
+        if (ev.status === 'het') return false;
         const bt = btMap[getDayItemGroupKey_(ev)];
         return Boolean(bt && bt.days > 0 && bt.notifyDateIso);
       }).length;
@@ -4957,14 +5000,16 @@
         return;
       }
 
+      const wasHet = baoTruocModalState.initialStatus === 'het';
       setSavedLastBaoTruocDays_(String(days));
       persistBaoTruocChange_(itemKey, days, notifyDateIso);
       closeBaoTruocModal_();
 
-      if (statusChanged) {
-        const okStatus = setEventStatus_(ev.recordId, ev.type, wantBaoDate ? 'bao_date' : '', { silentSuccess: true });
+      if (statusChanged || wasHet) {
+        const targetStatus = wantBaoDate ? 'bao_date' : '';
+        const okStatus = setEventStatus_(ev.recordId, ev.type, targetStatus, { silentSuccess: true });
         if (!okStatus) renderNavigation();
-        showToast(`Đã lưu Báo trước (${formatDisplayDate(notifyDateIso)}) & cập nhật Báo date`);
+        showToast(`Đã lưu Báo trước (${formatDisplayDate(notifyDateIso)}) & cập nhật trạng thái`);
       } else {
         renderNavigation();
         showToast(`Đã đưa vào tab Báo trước (ngày ${formatDisplayDate(notifyDateIso)})`);

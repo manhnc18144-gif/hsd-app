@@ -919,6 +919,30 @@ function getOrCreateBaoTruocSheet_(ss) {
   return sheet;
 }
 
+function deleteBaoTruocRowsByKeys_(ss, userId, itemKeysRaw) {
+  const uid = normalizeUserId_(userId);
+  const keyList = (Array.isArray(itemKeysRaw) ? itemKeysRaw : [itemKeysRaw])
+    .map(k => String(k || '').trim())
+    .filter(Boolean);
+  if (!uid || keyList.length === 0) return 0;
+
+  const sheet = ss.getSheetByName(SHEET_BAO_TRUOC);
+  if (!sheet || sheet.getLastRow() < 2) return 0;
+
+  const keySet = {};
+  keyList.forEach(k => { keySet[k] = true; });
+  const lastRow = sheet.getLastRow();
+  const vals = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+  let deleted = 0;
+  for (let i = vals.length - 1; i >= 0; i--) {
+    if (rowBelongsToUser_(vals[i][0], uid) && keySet[String(vals[i][1] || '').trim()]) {
+      sheet.deleteRow(i + 2);
+      deleted++;
+    }
+  }
+  return deleted;
+}
+
 function getUserBaoTruocMap_(ss, userId) {
   const uid = normalizeUserId_(userId);
   const result = {};
@@ -2264,9 +2288,27 @@ function updateEventStatus(token, recordId, eventType, newStatus, meta) {
       };
     }
 
+    let baoTruocCleared = false;
+    if (newStatus === 'het') {
+      const keysToClear = [];
+      if (info.itemKey) keysToClear.push(String(info.itemKey).trim());
+      if (Array.isArray(info.itemKeys)) {
+        info.itemKeys.forEach(k => {
+          const clean = String(k || '').trim();
+          if (clean && keysToClear.indexOf(clean) === -1) keysToClear.push(clean);
+        });
+      }
+      if (keysToClear.length > 0) {
+        try {
+          deleteBaoTruocRowsByKeys_(ss, user.userId, keysToClear);
+          baoTruocCleared = true;
+        } catch (_) {}
+      }
+    }
+
     SpreadsheetApp.flush();
     invalidateRecordsCache_(user.userId);
-    return { ok: true, status: newStatus };
+    return { ok: true, status: newStatus, baoTruocCleared: baoTruocCleared };
   } finally {
     lock.releaseLock();
   }
