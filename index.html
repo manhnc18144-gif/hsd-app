@@ -3,12 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v35)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v36)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@ericblade/quagga2@1.8.4/dist/quagga.min.js"></script>
+  <script defer src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
     body {
@@ -18,12 +16,6 @@
     }
     .as-primary { background-color: #1a73e8; }
     .as-primary-hover:hover { background-color: #1557b0; }
-    @keyframes shake {
-      0%, 100% { transform: translateX(0); }
-      20%, 60% { transform: translateX(-6px); }
-      40%, 80% { transform: translateX(6px); }
-    }
-    .animate-shake { animation: shake 0.35s ease-in-out; }
     #qrReader video { border-radius: 12px; width: 100% !important; object-fit: cover; }
     .strike-white {
       text-decoration: line-through;
@@ -34,12 +26,6 @@
       text-decoration: line-through;
       text-decoration-color: #dc2626;
       text-decoration-thickness: 2px;
-    }
-    .field-jump-ring {
-      border-width: 2.5px !important;
-      border-color: #1a73e8 !important;
-      background-color: #ffffff !important;
-      box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.25) !important;
     }
     .drag-handle {
       touch-action: none;
@@ -843,7 +829,102 @@
     const AUTH_USER_KEY = 'hsd_auth_user_v2';
 
     const SHARED_MASTER_KEY = 'shared_master_catalog_v1';
-    const SHARED_MASTER_TTL_MS = 6 * 60 * 60 * 1000;
+    const SHARED_MASTER_TTL_MS = 24 * 60 * 60 * 1000; // 24 giờ trên máy (bấm Sync để ép làm mới bất kỳ lúc nào)
+    const USER_SNAPSHOT_PREFIX = 'hsd_user_snapshot_v1_';
+    const USER_SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000;
+
+    function getUserSnapshotCache_(userId) {
+      try {
+        const uid = String(userId || '').trim().toUpperCase();
+        if (!uid) return null;
+        const raw = localStorage.getItem(USER_SNAPSHOT_PREFIX + uid);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.history) || !Array.isArray(parsed.calendarEvents)) return null;
+        if (Date.now() - Number(parsed.savedAt || 0) > USER_SNAPSHOT_TTL_MS) return null;
+        return parsed;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    let snapshotSaveTimer_ = null;
+    function saveUserSnapshotNow_() {
+      try {
+        const uid = state.user ? String(state.user.userId || '').trim().toUpperCase() : '';
+        if (!uid) return;
+        const cleanHistory = (state.history || []).filter(r => r && String(r.id || '').indexOf('TEMP_') !== 0);
+        const cleanEvents = (state.calendarEvents || []).filter(ev => ev && String(ev.recordId || '').indexOf('TEMP_') !== 0);
+        localStorage.setItem(USER_SNAPSHOT_PREFIX + uid, JSON.stringify({
+          savedAt: Date.now(),
+          user: state.user,
+          history: cleanHistory,
+          calendarEvents: cleanEvents,
+          categories: state.categories || [],
+          dayGroups: state.dayGroups || {},
+          baoTruocMap: state.baoTruocMap || {}
+        }));
+      } catch (_) {}
+    }
+
+    function scheduleSaveUserSnapshot_() {
+      if (snapshotSaveTimer_) clearTimeout(snapshotSaveTimer_);
+      snapshotSaveTimer_ = setTimeout(() => {
+        snapshotSaveTimer_ = null;
+        saveUserSnapshotNow_();
+      }, 350);
+    }
+
+    let productIndexMap_ = new Map();
+    function rebuildProductIndex_() {
+      const m = new Map();
+      const list = state.products || [];
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (!p) continue;
+        if (p.barcode) {
+          m.set(p.barcode, p);
+          const c = String(p.barcode).replace(/^0+/, '');
+          if (c && !m.has(c)) m.set(c, p);
+        }
+        if (p.vatTu) {
+          if (!m.has(p.vatTu)) m.set(p.vatTu, p);
+          const cv = String(p.vatTu).replace(/^0+/, '');
+          if (cv && !m.has(cv)) m.set(cv, p);
+        }
+      }
+      productIndexMap_ = m;
+    }
+
+    function findProductFast_(rawCode) {
+      const code = String(rawCode || '').trim();
+      if (!code) return null;
+      const direct = productIndexMap_.get(code);
+      if (direct) return direct;
+      const clean = code.replace(/^0+/, '');
+      return clean ? (productIndexMap_.get(clean) || null) : null;
+    }
+
+    let zxingLoadPromise_ = null;
+    function ensureZxingLoaded_() {
+      if (window.ZXing && window.ZXing.BrowserMultiFormatReader) return Promise.resolve(true);
+      if (zxingLoadPromise_) return zxingLoadPromise_;
+      zxingLoadPromise_ = new Promise((resolve) => {
+        const sc = document.createElement('script');
+        sc.src = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
+        sc.async = true;
+        sc.onload = () => resolve(Boolean(window.ZXing && window.ZXing.BrowserMultiFormatReader));
+        sc.onerror = () => { zxingLoadPromise_ = null; resolve(false); };
+        document.head.appendChild(sc);
+      });
+      return zxingLoadPromise_;
+    }
+
+    function refreshLucideIn_(node) {
+      if (!window.lucide) return;
+      if (node) lucide.createIcons({ nodes: [node] });
+      else lucide.createIcons();
+    }
 
     function getSharedMasterCache_() {
       try {
@@ -1255,6 +1336,7 @@
       clearAuthSession();
       state.user = null;
       state.products = [];
+      productIndexMap_ = new Map();
       state.history = [];
       state.calendarEvents = [];
       state.categories = [];
@@ -1363,9 +1445,11 @@
         }
       }
 
+      rebuildProductIndex_();
       document.getElementById('catalogCountBadge').textContent = `${state.products.length} SP chung`;
       rebuildCategoryDropdown('');
       renderNavigation();
+      saveUserSnapshotNow_();
     }
 
     function enterAppShell(preloadedInitialData) {
@@ -1377,8 +1461,25 @@
       if (preloadedInitialData) {
         applyInitialDataPayload_(preloadedInitialData);
         completeDataLoadingModal_();
+        return;
+      }
+      // Mở app tức thì bằng dữ liệu snapshot lưu trên máy (Stale-While-Revalidate), đồng bộ ngầm ở nền
+      const uid = state.user ? state.user.userId : '';
+      const snap = uid ? getUserSnapshotCache_(uid) : null;
+      const cachedMaster = getSharedMasterCache_();
+      if (snap && cachedMaster && cachedMaster.length > 0) {
+        applyInitialDataPayload_({
+          user: state.user,
+          masterSkipped: true,
+          history: snap.history,
+          calendarEvents: snap.calendarEvents,
+          categories: snap.categories,
+          dayGroups: snap.dayGroups,
+          baoTruocMap: snap.baoTruocMap
+        });
+        loadFromSheets(false, true);
       } else {
-        loadFromSheets(false);
+        loadFromSheets(false, false);
       }
     }
 
@@ -1532,12 +1633,15 @@
             if (handleDecoded(res)) return;
           } catch (_) {}
         }
-        if (window.ZXing && window.ZXing.BrowserMultiFormatReader && objectUrl) {
-          try {
-            const reader = new window.ZXing.BrowserMultiFormatReader();
-            const res = await reader.decodeFromImageUrl(objectUrl);
-            if (res && handleDecoded(res.getText ? res.getText() : res.text)) return;
-          } catch (_) {}
+        if (objectUrl) {
+          const zxingReady = await ensureZxingLoaded_();
+          if (zxingReady && window.ZXing && window.ZXing.BrowserMultiFormatReader) {
+            try {
+              const reader = new window.ZXing.BrowserMultiFormatReader();
+              const res = await reader.decodeFromImageUrl(objectUrl);
+              if (res && handleDecoded(res.getText ? res.getText() : res.text)) return;
+            } catch (_) {}
+          }
         }
         if (statusBox) {
           statusBox.textContent = 'Không nhận diện được mã vạch — hãy chụp gần, đủ sáng hoặc nhập tay.';
@@ -1635,7 +1739,7 @@
       if (modal) modal.classList.add('hidden');
     }
 
-    function loadFromSheets(forceReload = false) {
+    function loadFromSheets(forceReload = false, silentBackground = false) {
       const token = getAuthToken();
       if (!token) {
         handleForceLogout();
@@ -1651,8 +1755,10 @@
       const skipMaster = Boolean(cachedMaster && cachedMaster.length > 0);
 
       el.syncIcon.classList.add('animate-spin');
-      el.headerSubtitle.textContent = 'Đang tải dữ liệu của bạn...';
-      startDataLoadingModal_();
+      if (!silentBackground) {
+        el.headerSubtitle.textContent = 'Đang tải dữ liệu của bạn...';
+        startDataLoadingModal_();
+      }
 
       google.script.run
         .withSuccessHandler((res) => {
@@ -1665,8 +1771,12 @@
             hideDataLoadingModalImmediate_();
             return;
           }
+          // Nếu đang đồng bộ ngầm mà người dùng đã kịp quét/nhập sản phẩm hoặc đang mở form -> giữ nguyên, không đè thao tác đang làm
+          if (silentBackground && (hasPendingBgSaves_() || (state.activeTab === 'scan' && state.scanStep === 'form'))) {
+            return;
+          }
           applyInitialDataPayload_(res);
-          completeDataLoadingModal_();
+          if (!silentBackground) completeDataLoadingModal_();
         })
         .withFailureHandler((err) => {
           if (reqEpoch !== state.authEpoch) {
@@ -1674,14 +1784,16 @@
             return;
           }
           el.syncIcon.classList.remove('animate-spin');
-          hideDataLoadingModalImmediate_();
+          if (!silentBackground) hideDataLoadingModalImmediate_();
           const msg = err && err.message ? err.message : String(err);
           if (msg.indexOf('AUTH_REQUIRED') !== -1) {
             handleForceLogout('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
             return;
           }
-          el.headerSubtitle.textContent = 'Lỗi tải dữ liệu';
-          showToast(msg, true);
+          if (!silentBackground) {
+            el.headerSubtitle.textContent = 'Lỗi tải dữ liệu';
+            showToast(msg, true);
+          }
         })
         .getInitialData(token, Boolean(forceReload), skipMaster);
     }
@@ -1689,11 +1801,7 @@
     function verifyBarcode(rawCode) {
       const code = String(rawCode || '').trim();
       if (!code) return;
-      const cleanTarget = code.replace(/^0+/, '');
-      const found = state.products.find(p =>
-        p.barcode === code || p.vatTu === code ||
-        (cleanTarget && (String(p.barcode || '').replace(/^0+/, '') === cleanTarget || String(p.vatTu || '').replace(/^0+/, '') === cleanTarget))
-      );
+      const found = findProductFast_(code);
       if (found) {
         el.barcodeErrorBox.classList.add('hidden');
         openFormForProduct(found);
@@ -1707,9 +1815,7 @@
           el.btnCheckBarcode.disabled = false;
           if (checkLbl) checkLbl.textContent = 'Kiểm tra sản phẩm';
           if (res && res.found && res.product) {
-            const existsIdx = state.products.findIndex(p => p.barcode === res.product.barcode);
-            if (existsIdx >= 0) state.products[existsIdx] = res.product;
-            else state.products.push(res.product);
+            upsertMasterProductLocally_(res.product);
             openFormForProduct(res.product);
           } else {
             state.lastNotFoundBarcode = code;
@@ -2083,7 +2189,7 @@
       state.history.unshift(tempRecord);
       tempEvents.forEach(ev => state.calendarEvents.push(ev));
 
-      const prod = state.products.find(p => p.barcode === payload.barcode);
+      const prod = findProductFast_(payload.barcode);
       if (prod) {
         prod.category = chosenCat;
         prod.latestHsd = hsdDisplay;
@@ -2105,6 +2211,7 @@
       }
       state.calendarEvents = state.calendarEvents.filter(x => x.recordId !== tempId);
       (res.calendarEvents || []).forEach(ev => state.calendarEvents.push(ev));
+      scheduleSaveUserSnapshot_();
     }
 
     function enqueueOptimisticSave_(jobData) {
@@ -2450,6 +2557,7 @@
       }
 
       renderNavigation();
+      scheduleSaveUserSnapshot_();
 
       const r = state.history.find(x => x.id === recordId) || targetEv || {};
       const itemKeyForMeta = clearedBtKeys[0] || (targetEv ? getDayItemGroupKey_(targetEv) : '');
@@ -2549,6 +2657,7 @@
           shiftRowIdsAfterDelete_(recordId);
           document.getElementById('calDayModal').classList.add('hidden');
           renderNavigation();
+          scheduleSaveUserSnapshot_();
           showToast('Đã xóa bản ghi');
         })
         .withFailureHandler((err) => {
@@ -2624,7 +2733,6 @@
       });
 
       updateBaoTruocNavBadge_();
-      if (window.lucide) lucide.createIcons();
     }
 
     function getCategoryFilterItems_() {
@@ -2701,7 +2809,7 @@
       if (sInp) sInp.value = '';
       renderExcelFilterList();
       modal.classList.remove('hidden');
-      if (window.lucide) lucide.createIcons();
+      refreshLucideIn_(modal);
     }
 
     function renderExcelFilterList() {
@@ -2919,6 +3027,7 @@
       }
       if (uid) saveLocalBaoTruocMap_(uid, state.baoTruocMap);
       updateBaoTruocNavBadge_();
+      scheduleSaveUserSnapshot_();
 
       const token = getAuthToken();
       const reqEpoch = state.authEpoch;
@@ -3067,7 +3176,6 @@
     const dayGroupDraft = {
       iso: null,
       items: [],
-      baoTruocItems: [],
       groups: [],
       ungroupedOrder: [],
       editingGroupId: null,
@@ -3084,7 +3192,6 @@
     function resetDayGroupDraft_() {
       dayGroupDraft.iso = null;
       dayGroupDraft.items = [];
-      dayGroupDraft.baoTruocItems = [];
       dayGroupDraft.groups = [];
       dayGroupDraft.ungroupedOrder = [];
       dayGroupDraft.editingGroupId = null;
@@ -3206,6 +3313,7 @@
       const serialized = serializeDayGroupsForSave_(groupsList, ungroupedOrder !== undefined ? ungroupedOrder : dayGroupDraft.ungroupedOrder);
       if (serialized.length > 0) state.dayGroups[iso] = serialized;
       else delete state.dayGroups[iso];
+      scheduleSaveUserSnapshot_();
       return serialized;
     }
 
@@ -3444,10 +3552,6 @@
         scheduleAutoSaveDayGroups_(dayGroupDraft.iso, false);
       }
       return true;
-    }
-
-    function moveItemToDayGroup_(itemKey, targetGroupId) {
-      return moveItemToPosition_(itemKey, targetGroupId, null);
     }
 
     function stepItemOrder_(itemKey, direction) {
@@ -4155,7 +4259,7 @@
 
       bindDayGroupCardDragAndDrop_(listEl);
       bindDayCardDragAndDrop_(listEl);
-      if (window.lucide) lucide.createIcons();
+      refreshLucideIn_(listEl);
     }
 
     function openCalDayModal(iso, items) {
@@ -4236,7 +4340,7 @@
         el.historyList.querySelectorAll('.btn-del-item').forEach(btn => {
           btn.addEventListener('click', () => deleteRecord(btn.dataset.delRec, btn));
         });
-        if (window.lucide) lucide.createIcons();
+        refreshLucideIn_(el.historyList);
         return;
       }
 
@@ -4357,7 +4461,7 @@
           if (evObj) openBaoTruocModal_(evObj);
         });
       });
-      if (window.lucide) lucide.createIcons();
+      refreshLucideIn_(el.historyList);
     }
 
     function renderCatalog() {
@@ -4566,6 +4670,7 @@
       );
       if (idx >= 0) state.products[idx] = Object.assign({}, state.products[idx], prod);
       else state.products.push(prod);
+      rebuildProductIndex_();
       setSharedMasterCache_(state.products);
       const countBadge = document.getElementById('catalogCountBadge');
       if (countBadge) countBadge.textContent = `${state.products.length} SP chung`;
@@ -5024,7 +5129,14 @@
       showToast(`Đã báo date & đưa vào tab Báo trước (${formatDisplayDate(notifyDateIso)})`);
     });
 
-    el.historySearch.addEventListener('input', renderHistory);
+    let historySearchTimer_ = null;
+    el.historySearch.addEventListener('input', () => {
+      if (historySearchTimer_) clearTimeout(historySearchTimer_);
+      historySearchTimer_ = setTimeout(() => {
+        historySearchTimer_ = null;
+        renderHistory();
+      }, 140);
+    });
     document.querySelectorAll('.hist-filter-btn').forEach(btn => {
       btn.addEventListener('click', () => { state.histFilter = btn.dataset.histFilter; renderHistory(); });
     });

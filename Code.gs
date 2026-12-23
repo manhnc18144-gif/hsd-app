@@ -44,7 +44,9 @@ const MASTER_CACHE_TTL = 21600; // 6 giờ
 const MASTER_CACHE_CHUNK_SIZE = 30000;
 
 const RECORDS_CACHE_PREFIX = 'HSD_RECORDS_EVENTS_V4_';
-const RECORDS_CACHE_TTL = 120; // 2 phút
+const RECORDS_CACHE_TTL = 180; // 3 phút
+const USER_DAYGROUPS_CACHE_PREFIX = 'USER_DAYGROUPS_V1_';
+const USER_BAOTRUOC_CACHE_PREFIX = 'USER_BAOTRUOC_V1_';
 const DUP_IDX_CACHE_TTL = 21600; // 6 giờ
 const APP_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 ngày
@@ -347,9 +349,30 @@ function createUserSession_(ss, userObj) {
     sessSheet.getRange(nextRow, 1, 1, 5)
       .setValues([[token, sessionData.userId, sessionData.username, sessionData.displayName, expiresStr]])
       .setNumberFormats([['@', '@', '@', '@', '@']]);
+    cleanupExpiredSessionsThrottled_(sessSheet);
   } catch (_) {}
 
   return { token: token, user: sessionData };
+}
+
+function cleanupExpiredSessionsThrottled_(sessSheet) {
+  try {
+    const cache = CacheService.getScriptCache();
+    if (cache.get('SESS_CLEANUP_MARK_V1')) return;
+    cache.put('SESS_CLEANUP_MARK_V1', '1', 21600);
+    if (!sessSheet || sessSheet.getLastRow() <= 30) return;
+    const nowMs = Date.now();
+    const vals = sessSheet.getRange(2, 5, sessSheet.getLastRow() - 1, 1).getValues();
+    let removed = 0;
+    for (let i = vals.length - 1; i >= 0 && removed < 40; i--) {
+      const expVal = vals[i][0];
+      const expMs = expVal instanceof Date ? expVal.getTime() : parseVnDateTimeToMs_(expVal);
+      if (expMs && expMs < nowMs) {
+        sessSheet.deleteRow(i + 2);
+        removed++;
+      }
+    }
+  } catch (_) {}
 }
 
 function requireUserSession_(token) {
@@ -806,12 +829,32 @@ function getOrCreateNhomSpSheet_(ss) {
   return sheet;
 }
 
-function getUserDayGroups_(ss, userId) {
+function invalidateUserDayGroupsCache_(userId) {
+  try {
+    if (userId) CacheService.getScriptCache().remove(USER_DAYGROUPS_CACHE_PREFIX + normalizeUserId_(userId));
+  } catch (_) {}
+}
+
+function getUserDayGroups_(ss, userId, forceReload) {
   const uid = normalizeUserId_(userId);
   const result = {};
   if (!uid) return result;
+  const cache = CacheService.getScriptCache();
+  const cacheKey = USER_DAYGROUPS_CACHE_PREFIX + uid;
+  if (!forceReload) {
+    try {
+      const raw = cache.get(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch (_) {}
+  }
   const sheet = ss.getSheetByName(SHEET_NHOM_SP);
-  if (!sheet || sheet.getLastRow() < 2) return result;
+  if (!sheet || sheet.getLastRow() < 2) {
+    try { cache.put(cacheKey, '{}', 600); } catch (_) {}
+    return result;
+  }
 
   const numRows = sheet.getLastRow() - 1;
   const vals = sheet.getRange(2, 1, numRows, Math.max(4, sheet.getLastColumn())).getValues();
@@ -827,6 +870,10 @@ function getUserDayGroups_(ss, userId) {
       }
     } catch (_) {}
   }
+  try {
+    const json = JSON.stringify(result);
+    if (json.length < 90000) cache.put(cacheKey, json, 600);
+  } catch (_) {}
   return result;
 }
 
@@ -883,6 +930,7 @@ function saveDayProductGroups(token, dateIsoRaw, groupsRaw) {
       if (matchedRow >= 2) {
         sheet.deleteRow(matchedRow);
       }
+      invalidateUserDayGroupsCache_(user.userId);
       return { ok: true, dateIso: dateIso, groups: [] };
     }
 
@@ -898,6 +946,7 @@ function saveDayProductGroups(token, dateIsoRaw, groupsRaw) {
       sheet.getRange(nextRow, 1, 1, 4).setNumberFormats([rowFormats]).setValues([rowData]);
     }
 
+    invalidateUserDayGroupsCache_(user.userId);
     return { ok: true, dateIso: dateIso, groups: sanitized };
   } finally {
     lock.releaseLock();
@@ -917,6 +966,12 @@ function getOrCreateBaoTruocSheet_(ss) {
     sheet.setFrozenRows(1);
   }
   return sheet;
+}
+
+function invalidateUserBaoTruocCache_(userId) {
+  try {
+    if (userId) CacheService.getScriptCache().remove(USER_BAOTRUOC_CACHE_PREFIX + normalizeUserId_(userId));
+  } catch (_) {}
 }
 
 function deleteBaoTruocRowsByKeys_(ss, userId, itemKeysRaw) {
@@ -940,15 +995,30 @@ function deleteBaoTruocRowsByKeys_(ss, userId, itemKeysRaw) {
       deleted++;
     }
   }
+  if (deleted > 0) invalidateUserBaoTruocCache_(uid);
   return deleted;
 }
 
-function getUserBaoTruocMap_(ss, userId) {
+function getUserBaoTruocMap_(ss, userId, forceReload) {
   const uid = normalizeUserId_(userId);
   const result = {};
   if (!uid) return result;
+  const cache = CacheService.getScriptCache();
+  const cacheKey = USER_BAOTRUOC_CACHE_PREFIX + uid;
+  if (!forceReload) {
+    try {
+      const raw = cache.get(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch (_) {}
+  }
   const sheet = ss.getSheetByName(SHEET_BAO_TRUOC);
-  if (!sheet || sheet.getLastRow() < 2) return result;
+  if (!sheet || sheet.getLastRow() < 2) {
+    try { cache.put(cacheKey, '{}', 600); } catch (_) {}
+    return result;
+  }
 
   const numRows = sheet.getLastRow() - 1;
   const vals = sheet.getRange(2, 1, numRows, Math.max(5, sheet.getLastColumn())).getValues();
@@ -965,6 +1035,10 @@ function getUserBaoTruocMap_(ss, userId) {
       updatedAt: updatedAt
     };
   }
+  try {
+    const json = JSON.stringify(result);
+    if (json.length < 90000) cache.put(cacheKey, json, 600);
+  } catch (_) {}
   return result;
 }
 
@@ -1003,6 +1077,7 @@ function saveBaoTruocItem(token, itemKeyRaw, advanceDaysRaw, notifyDateIsoRaw) {
       for (let i = matchedRows.length - 1; i >= 0; i--) {
         sheet.deleteRow(matchedRows[i]);
       }
+      invalidateUserBaoTruocCache_(user.userId);
       return { ok: true, removed: true, itemKey: itemKey };
     }
 
@@ -1021,6 +1096,7 @@ function saveBaoTruocItem(token, itemKeyRaw, advanceDaysRaw, notifyDateIsoRaw) {
       sheet.getRange(nextRow, 1, 1, 5).setNumberFormats([rowFormats]).setValues([rowData]);
     }
 
+    invalidateUserBaoTruocCache_(user.userId);
     return {
       ok: true,
       removed: false,
@@ -1240,23 +1316,6 @@ function doGet() {
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
-function normalizeSheetHeaders_(sheet) {
-  if (!sheet || sheet.getLastRow() < 1 || sheet.getLastColumn() < 1) return [];
-  const range = sheet.getRange(1, 1, 1, sheet.getLastColumn());
-  const rawHeaders = range.getValues()[0];
-  let changed = false;
-  const cleaned = rawHeaders.map(h => {
-    const original = String(h === null || h === undefined ? '' : h);
-    const trimmed = original.replace(/[\u00A0\s]+/g, ' ').trim();
-    if (original !== trimmed) changed = true;
-    return trimmed;
-  });
-  if (changed) {
-    range.setValues([cleaned]);
-  }
-  return cleaned;
-}
-
 function findMasterTraCuuSheet_(ss) {
   const target = normalizeHeaderKey_(SHEET_MASTER_TRACUU);
   const sheets = ss.getSheets();
@@ -1334,15 +1393,20 @@ function warmUpMasterTraCuuCache(token, forceReload) {
   }
 }
 
-function warmUpMasterTraCuuCacheMenu() {
+function warmUpMasterTraCuuCacheSilent() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const masterSheet = findMasterTraCuuSheet_(ss);
-  if (!masterSheet) {
+  if (!masterSheet) return 0;
+  return loadMasterTraCuuRows_(masterSheet, true).length;
+}
+
+function warmUpMasterTraCuuCacheMenu() {
+  const count = warmUpMasterTraCuuCacheSilent();
+  if (!count) {
     SpreadsheetApp.getUi().alert('Không tìm thấy tab "' + SHEET_MASTER_TRACUU + '".');
     return;
   }
-  const rows = loadMasterTraCuuRows_(masterSheet, true);
-  SpreadsheetApp.getUi().alert('Đã làm ấm cache Master_TraCuu (' + rows.length + ' mã)');
+  SpreadsheetApp.getUi().alert('Đã làm ấm cache Master_TraCuu (' + count + ' mã)');
 }
 
 function addProductToMaster(token, payload) {
@@ -1479,11 +1543,11 @@ function buildInitialDataForUser_(ss, user, reload, skipMasterProducts) {
     invalidateRecordsCache_(user.userId);
   }
 
-  const parsed = getCachedRecordsAndEvents_(ss, tz, user.userId, true);
+  const parsed = getCachedRecordsAndEvents_(ss, tz, user.userId, reload);
   saveUserDuplicateIndexToCache_(user.userId, buildDuplicateIndexFromRecords_(parsed.records));
   const categories = getAllCategoriesList_(user.userId, reload);
-  const dayGroups = getUserDayGroups_(ss, user.userId);
-  const baoTruocMap = getUserBaoTruocMap_(ss, user.userId);
+  const dayGroups = getUserDayGroups_(ss, user.userId, reload);
+  const baoTruocMap = getUserBaoTruocMap_(ss, user.userId, reload);
 
   let masterProducts = [];
   let masterInfo = null;
@@ -1741,25 +1805,6 @@ function getUserDuplicateIndex_(ss, tz, userId, forceRebuild) {
   const idx = buildDuplicateIndexFromRecords_(parsed.records);
   saveUserDuplicateIndexToCache_(userId, idx);
   return idx;
-}
-
-function updateUserDuplicateIndex_(userId, isReturnable, barcode, hsdDisplay, retDisplay, name) {
-  try {
-    const cache = CacheService.getScriptCache();
-    const key = 'DUP_IDX_V1_' + normalizeUserId_(userId);
-    const raw = cache.get(key);
-    if (!raw) return;
-    const idx = JSON.parse(raw);
-    const bcClean = formatBarcodeCell_(barcode).replace(/^0+/, '').toLowerCase();
-    const nameClean = String(name || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
-    const mapKey = (bcClean || nameClean) + '|' + String(hsdDisplay || '').trim();
-    if (isReturnable) {
-      idx.xt[mapKey] = String(retDisplay || '').trim();
-    } else {
-      idx.koxt[mapKey] = true;
-    }
-    cache.put(key, JSON.stringify(idx), 600);
-  } catch (_) {}
 }
 
 function saveHsdRecord(token, payload) {
@@ -2193,49 +2238,38 @@ function updateEventStatus(token, recordId, eventType, newStatus, meta) {
     let updated = false;
 
     if (prefix === 'XT' && Number.isInteger(rowIdx) && rowIdx >= 2) {
-      const xtSheet = findSheetByAliases_(ss, ALIASES_XUAT_TRA);
+      const xtSheet = ss.getSheetByName(SHEET_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_XUAT_TRA);
       if (xtSheet && rowIdx <= xtSheet.getLastRow()) {
-        const uCol = ensureUserIdColumn_(xtSheet);
-        const rowOwner = xtSheet.getRange(rowIdx, uCol + 1).getValue();
-        if (rowBelongsToUser_(rowOwner, user.userId)) {
-          const hdr = xtSheet.getRange(1, 1, 1, xtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-          const cBc = colIdx_(hdr, ['Barcode'], 0);
-          const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 4);
-          const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 5);
-          const rowVals = xtSheet.getRange(rowIdx, 1, 1, xtSheet.getLastColumn()).getValues()[0];
-          const rowBc = formatBarcodeCell_(rowVals[cBc]);
-          const rowHsdIso = parseSheetDateToIso_(rowVals[cHsd], tz);
+        const schema = getSheetSchemaFast_(ss, xtSheet, HEADERS_XUAT_TRA, true);
+        const rowVals = xtSheet.getRange(rowIdx, 1, 1, Math.max(schema.lastCol, schema.uCol + 1)).getValues()[0];
+        if (rowBelongsToUser_(rowVals[schema.uCol], user.userId)) {
+          const rowBc = formatBarcodeCell_(rowVals[schema.cBc]);
+          const rowHsdIso = parseSheetDateToIso_(rowVals[schema.cHsd], tz);
           const rowHsdDisp = rowHsdIso ? formatIsoToDisplay_(rowHsdIso) : '';
           const bcOk = !info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode);
           const hsdOk = !info.hsdDisplay || !rowHsdDisp || rowHsdDisp === String(info.hsdDisplay).trim();
           if (bcOk && hsdOk) {
-            const curRaw = rowVals[cStatus];
-            const parsedSt = parseMergedReturnStatus_(curRaw);
+            const parsedSt = parseMergedReturnStatus_(rowVals[schema.cStatus]);
             if (eventType === 'green') parsedSt.green = newStatus;
             else parsedSt.red = newStatus;
-            xtSheet.getRange(rowIdx, cStatus + 1).setValue(formatMergedReturnStatus_(parsedSt.green, parsedSt.red));
+            xtSheet.getRange(rowIdx, schema.cStatus + 1).setValue(formatMergedReturnStatus_(parsedSt.green, parsedSt.red));
             updated = true;
           }
         }
       }
     } else if (prefix === 'KOXT' && Number.isInteger(rowIdx) && rowIdx >= 2) {
-      const koXtSheet = findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
+      const koXtSheet = ss.getSheetByName(SHEET_KO_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
       if (koXtSheet && rowIdx <= koXtSheet.getLastRow()) {
-        const uCol = ensureUserIdColumn_(koXtSheet);
-        const rowOwner = koXtSheet.getRange(rowIdx, uCol + 1).getValue();
-        if (rowBelongsToUser_(rowOwner, user.userId)) {
-          const hdr = koXtSheet.getRange(1, 1, 1, koXtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-          const cBc = colIdx_(hdr, ['Barcode'], 0);
-          const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 3);
-          const cStatus = colIdx_(hdr, ['Trạng thái', 'Trang_Thai'], 4);
-          const rowVals = koXtSheet.getRange(rowIdx, 1, 1, koXtSheet.getLastColumn()).getValues()[0];
-          const rowBc = formatBarcodeCell_(rowVals[cBc]);
-          const rowHsdIso = parseSheetDateToIso_(rowVals[cHsd], tz);
+        const schema = getSheetSchemaFast_(ss, koXtSheet, HEADERS_KO_XUAT_TRA, false);
+        const rowVals = koXtSheet.getRange(rowIdx, 1, 1, Math.max(schema.lastCol, schema.uCol + 1)).getValues()[0];
+        if (rowBelongsToUser_(rowVals[schema.uCol], user.userId)) {
+          const rowBc = formatBarcodeCell_(rowVals[schema.cBc]);
+          const rowHsdIso = parseSheetDateToIso_(rowVals[schema.cHsd], tz);
           const rowHsdDisp = rowHsdIso ? formatIsoToDisplay_(rowHsdIso) : '';
           const bcOk = !info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode);
           const hsdOk = !info.hsdDisplay || !rowHsdDisp || rowHsdDisp === String(info.hsdDisplay).trim();
           if (bcOk && hsdOk) {
-            koXtSheet.getRange(rowIdx, cStatus + 1).setValue(statusCodeToLabel_(newStatus));
+            koXtSheet.getRange(rowIdx, schema.cStatus + 1).setValue(statusCodeToLabel_(newStatus));
             updated = true;
           }
         }
@@ -2329,17 +2363,13 @@ function deleteHsdRecord(token, recordId, meta) {
     let deletedAny = false;
 
     if (prefix === 'XT' && Number.isInteger(rowIdx) && rowIdx >= 2) {
-      const xtSheet = findSheetByAliases_(ss, ALIASES_XUAT_TRA);
+      const xtSheet = ss.getSheetByName(SHEET_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_XUAT_TRA);
       if (xtSheet && rowIdx <= xtSheet.getLastRow()) {
-        const uCol = ensureUserIdColumn_(xtSheet);
-        const rowOwner = xtSheet.getRange(rowIdx, uCol + 1).getValue();
-        if (rowBelongsToUser_(rowOwner, user.userId)) {
-          const hdr = xtSheet.getRange(1, 1, 1, xtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-          const cBc = colIdx_(hdr, ['Barcode'], 0);
-          const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 4);
-          const rowVals = xtSheet.getRange(rowIdx, 1, 1, xtSheet.getLastColumn()).getValues()[0];
-          const rowBc = formatBarcodeCell_(rowVals[cBc]);
-          const rowHsdIso = parseSheetDateToIso_(rowVals[cHsd], tz);
+        const schema = getSheetSchemaFast_(ss, xtSheet, HEADERS_XUAT_TRA, true);
+        const rowVals = xtSheet.getRange(rowIdx, 1, 1, Math.max(schema.lastCol, schema.uCol + 1)).getValues()[0];
+        if (rowBelongsToUser_(rowVals[schema.uCol], user.userId)) {
+          const rowBc = formatBarcodeCell_(rowVals[schema.cBc]);
+          const rowHsdIso = parseSheetDateToIso_(rowVals[schema.cHsd], tz);
           const rowHsdDisp = rowHsdIso ? formatIsoToDisplay_(rowHsdIso) : '';
           const bcOk = !info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode);
           const hsdOk = !info.hsdDisplay || !rowHsdDisp || rowHsdDisp === String(info.hsdDisplay).trim();
@@ -2350,17 +2380,13 @@ function deleteHsdRecord(token, recordId, meta) {
         }
       }
     } else if (prefix === 'KOXT' && Number.isInteger(rowIdx) && rowIdx >= 2) {
-      const koXtSheet = findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
+      const koXtSheet = ss.getSheetByName(SHEET_KO_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA);
       if (koXtSheet && rowIdx <= koXtSheet.getLastRow()) {
-        const uCol = ensureUserIdColumn_(koXtSheet);
-        const rowOwner = koXtSheet.getRange(rowIdx, uCol + 1).getValue();
-        if (rowBelongsToUser_(rowOwner, user.userId)) {
-          const hdr = koXtSheet.getRange(1, 1, 1, koXtSheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-          const cBc = colIdx_(hdr, ['Barcode'], 0);
-          const cHsd = colIdx_(hdr, ['HSD', 'Hạn sử dụng'], 3);
-          const rowVals = koXtSheet.getRange(rowIdx, 1, 1, koXtSheet.getLastColumn()).getValues()[0];
-          const rowBc = formatBarcodeCell_(rowVals[cBc]);
-          const rowHsdIso = parseSheetDateToIso_(rowVals[cHsd], tz);
+        const schema = getSheetSchemaFast_(ss, koXtSheet, HEADERS_KO_XUAT_TRA, false);
+        const rowVals = koXtSheet.getRange(rowIdx, 1, 1, Math.max(schema.lastCol, schema.uCol + 1)).getValues()[0];
+        if (rowBelongsToUser_(rowVals[schema.uCol], user.userId)) {
+          const rowBc = formatBarcodeCell_(rowVals[schema.cBc]);
+          const rowHsdIso = parseSheetDateToIso_(rowVals[schema.cHsd], tz);
           const rowHsdDisp = rowHsdIso ? formatIsoToDisplay_(rowHsdIso) : '';
           const bcOk = !info.barcode || !rowBc || barcodesMatch_(rowBc, info.barcode);
           const hsdOk = !info.hsdDisplay || !rowHsdDisp || rowHsdDisp === String(info.hsdDisplay).trim();
