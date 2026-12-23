@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v34)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v35)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -643,11 +643,6 @@
             <span class="text-emerald-900 font-medium">Ngày báo trước:</span>
             <strong id="baoTruocPreviewDate" class="font-mono text-emerald-700">--/--/----</strong>
           </div>
-
-          <label id="baoTruocMarkBaoDateWrap" class="hidden flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 cursor-pointer select-none">
-            <input id="baoTruocMarkBaoDateChk" type="checkbox" class="w-4 h-4 rounded border-slate-300 accent-slate-800 shrink-0" />
-            <span class="text-[11px] font-medium text-slate-700 leading-snug">Đánh dấu trạng thái <strong class="text-slate-900">Đã báo date</strong> (gạch ngang &amp; giữ khung viền xanh đậm trên lịch)</span>
-          </label>
 
           <div id="baoTruocErrorBox" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs px-3 py-2 rounded-xl font-medium"></div>
 
@@ -2827,7 +2822,6 @@
     const baoTruocModalState = {
       ev: null,
       itemKey: '',
-      initialBaoDate: false,
       initialStatus: ''
     };
 
@@ -2857,7 +2851,6 @@
       const isBaoDate = ev.status === 'bao_date';
       baoTruocModalState.ev = ev;
       baoTruocModalState.itemKey = itemKey;
-      baoTruocModalState.initialBaoDate = isBaoDate;
       baoTruocModalState.initialStatus = ev.status || '';
 
       const modal = document.getElementById('baoTruocModal');
@@ -2868,8 +2861,6 @@
       const inp = document.getElementById('baoTruocDaysInput');
       const removeBtn = document.getElementById('btnRemoveBaoTruoc');
       const errEl = document.getElementById('baoTruocErrorBox');
-      const markWrap = document.getElementById('baoTruocMarkBaoDateWrap');
-      const markChk = document.getElementById('baoTruocMarkBaoDateChk');
 
       if (!modal || !inp) return;
       if (iconWrap) iconWrap.innerHTML = getBaoTruocIconSvg_(20);
@@ -2879,17 +2870,24 @@
       if (errEl) errEl.classList.add('hidden');
 
       const existing = (ev.status === 'het') ? null : (state.baoTruocMap || {})[itemKey];
-      if (existing && existing.days > 0) {
+      const hasExistingBt = Boolean(existing && existing.days > 0);
+      if (hasExistingBt) {
         inp.value = String(existing.days);
-        if (removeBtn) removeBtn.classList.remove('hidden');
+        if (removeBtn) {
+          removeBtn.textContent = 'Bỏ báo trước';
+          removeBtn.classList.remove('hidden');
+        }
       } else {
         inp.value = getSavedLastBaoTruocDays_();
-        if (removeBtn) removeBtn.classList.add('hidden');
-      }
-
-      if (markWrap && markChk) {
-        markWrap.classList.toggle('hidden', ev.type !== 'red');
-        markChk.checked = isBaoDate || Boolean(existing && existing.days > 0) || Boolean(inp.value.trim());
+        if (removeBtn) {
+          if (ev.type === 'red' && isBaoDate) {
+            removeBtn.textContent = 'Bỏ báo date';
+            removeBtn.classList.remove('hidden');
+          } else {
+            removeBtn.textContent = 'Bỏ báo trước';
+            removeBtn.classList.add('hidden');
+          }
+        }
       }
 
       updateBaoTruocPreview_();
@@ -2901,7 +2899,6 @@
     function closeBaoTruocModal_() {
       baoTruocModalState.ev = null;
       baoTruocModalState.itemKey = '';
-      baoTruocModalState.initialBaoDate = false;
       baoTruocModalState.initialStatus = '';
       document.getElementById('baoTruocModal')?.classList.add('hidden');
     }
@@ -4952,8 +4949,6 @@
       const digits = e.target.value.replace(/\D/g, '');
       if (e.target.value !== digits) e.target.value = digits;
       setSavedLastBaoTruocDays_(digits);
-      const markChk = document.getElementById('baoTruocMarkBaoDateChk');
-      if (markChk && digits && parseInt(digits, 10) > 0) markChk.checked = true;
       updateBaoTruocPreview_();
     });
     document.getElementById('btnClearBaoTruocDays')?.addEventListener('click', () => {
@@ -4969,8 +4964,6 @@
         if (!inp) return;
         inp.value = btn.dataset.btDays || '';
         setSavedLastBaoTruocDays_(inp.value);
-        const markChk = document.getElementById('baoTruocMarkBaoDateChk');
-        if (markChk && inp.value) markChk.checked = true;
         updateBaoTruocPreview_();
       });
     });
@@ -4992,24 +4985,13 @@
       e.preventDefault();
       const inp = document.getElementById('baoTruocDaysInput');
       const errEl = document.getElementById('baoTruocErrorBox');
-      const markChk = document.getElementById('baoTruocMarkBaoDateChk');
       const ev = baoTruocModalState.ev;
       const itemKey = baoTruocModalState.itemKey;
       if (!ev || !itemKey || !inp) return;
 
       const raw = inp.value.replace(/\D/g, '');
       const days = parseInt(raw, 10);
-      const hasValidDays = Number.isInteger(days) && days > 0;
-      const wantBaoDate = (ev.type === 'red' && markChk) ? Boolean(markChk.checked) : Boolean(baoTruocModalState.initialBaoDate);
-      const statusChanged = ev.type === 'red' && wantBaoDate !== Boolean(baoTruocModalState.initialBaoDate);
-
-      if (!hasValidDays) {
-        if (statusChanged) {
-          closeBaoTruocModal_();
-          setEventStatus_(ev.recordId, ev.type, wantBaoDate ? 'bao_date' : '', { silentSuccess: true });
-          showToast(wantBaoDate ? 'Đã đánh dấu Đã báo date' : 'Đã bỏ đánh dấu Báo date');
-          return;
-        }
+      if (!Number.isInteger(days) || days <= 0) {
         if (errEl) {
           errEl.textContent = 'Vui lòng nhập số ngày báo trước lớn hơn 0.';
           errEl.classList.remove('hidden');
