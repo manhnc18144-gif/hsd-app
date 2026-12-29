@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v36)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v37)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script defer src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -306,12 +306,12 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 2: MODAL NHẬP HSD & XUẤT TRẢ ==================== -->
-      <section id="viewForm" class="hidden fixed inset-0 bg-slate-900/65 backdrop-blur-[1px] z-40 flex items-end sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto">
+      <!-- ==================== VIEW 2: MODAL NHẬP / SỬA HSD & XUẤT TRẢ ==================== -->
+      <section id="viewForm" class="hidden fixed inset-0 bg-slate-900/65 backdrop-blur-[1px] z-50 flex items-end sm:items-center justify-center p-2.5 sm:p-4 overflow-y-auto">
         <div class="bg-white w-full max-w-[425px] rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[88dvh] flex flex-col">
-          <div class="bg-emerald-50 border-b border-emerald-200 px-3.5 py-3 flex items-start justify-between gap-2 shrink-0">
+          <div id="formHeaderBar" class="bg-emerald-50 border-b border-emerald-200 px-3.5 py-3 flex items-start justify-between gap-2 shrink-0">
             <div class="flex items-start gap-2.5 min-w-0 flex-1">
-              <div class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+              <div id="formHeaderIconBox" class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 mt-0.5">
                 <i data-lucide="package-check" class="w-5 h-5"></i>
               </div>
               <div class="min-w-0 flex-1">
@@ -814,7 +814,7 @@
     </div>
 
     <!-- Toast -->
-    <div id="toast" class="pointer-events-none opacity-0 translate-y-2 transition-all duration-200 fixed bottom-16 left-1/2 -translate-x-1/2 w-[90%] max-w-[400px] bg-slate-900/95 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 z-50">
+    <div id="toast" class="pointer-events-none opacity-0 translate-y-2 transition-all duration-200 fixed bottom-16 left-1/2 -translate-x-1/2 w-[90%] max-w-[400px] bg-slate-900/95 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 z-[70]">
       <span id="toastIconWrap" class="shrink-0 flex items-center justify-center">
         <i id="toastIcon" data-lucide="check-circle" class="w-4 h-4 text-emerald-400"></i>
       </span>
@@ -1100,6 +1100,7 @@
       activeTab: 'scan',
       scanStep: 'barcode',
       selectedProduct: null,
+      editingRecord: null,
       lastSelectedCategory: getSavedLastCategory_(),
       shelfLifeUnit: 'day',
       authEpoch: 0,
@@ -1345,6 +1346,7 @@
       resetDayGroupDraft_();
       resetBgSaveQueue_();
       state.selectedProduct = null;
+      state.editingRecord = null;
       state.lastSelectedCategory = '';
       state.calSelectedIso = null;
       state.activeTab = 'scan';
@@ -1772,7 +1774,7 @@
             return;
           }
           // Nếu đang đồng bộ ngầm mà người dùng đã kịp quét/nhập sản phẩm hoặc đang mở form -> giữ nguyên, không đè thao tác đang làm
-          if (silentBackground && (hasPendingBgSaves_() || (state.activeTab === 'scan' && state.scanStep === 'form'))) {
+          if (silentBackground && (hasPendingBgSaves_() || state.editingRecord || (state.activeTab === 'scan' && state.scanStep === 'form'))) {
             return;
           }
           applyInitialDataPayload_(res);
@@ -1831,22 +1833,62 @@
         .lookupBarcodeInMaster(getAuthToken(), code);
     }
 
-    function setFormSavingState(saving) {
-      state.isSubmitting = saving;
-      if (el.btnFormSave) el.btnFormSave.disabled = saving;
-      if (el.btnFormSaveLabel) {
-        el.btnFormSaveLabel.textContent = saving ? 'Đang ghi vào Google Sheets...' : 'Lưu & Quét tiếp';
+    function applyFormModeHeader_(isEdit) {
+      const bar = document.getElementById('formHeaderBar');
+      const iconBox = document.getElementById('formHeaderIconBox');
+      const badge = document.getElementById('formSourceBadge');
+      if (bar) {
+        bar.className = isEdit
+          ? 'bg-blue-50 border-b border-blue-200 px-3.5 py-3 flex items-start justify-between gap-2 shrink-0'
+          : 'bg-emerald-50 border-b border-emerald-200 px-3.5 py-3 flex items-start justify-between gap-2 shrink-0';
+      }
+      if (iconBox) {
+        iconBox.className = isEdit
+          ? 'w-9 h-9 rounded-xl bg-[#1a73e8] text-white flex items-center justify-center shrink-0 mt-0.5'
+          : 'w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 mt-0.5';
+        iconBox.innerHTML = `<i data-lucide="${isEdit ? 'pencil' : 'package-check'}" class="w-5 h-5"></i>`;
+        refreshLucideIn_(iconBox);
+      }
+      if (badge) {
+        badge.textContent = isEdit ? 'Sửa sản phẩm' : 'Tìm thấy SP';
+        badge.className = isEdit
+          ? 'text-[10px] font-bold uppercase tracking-wider bg-[#1a73e8] text-white px-1.5 py-0.5 rounded'
+          : 'text-[10px] font-bold uppercase tracking-wider bg-emerald-600 text-white px-1.5 py-0.5 rounded';
+      }
+      if (el.formProductCategory) {
+        el.formProductCategory.className = isEdit
+          ? 'text-[11px] font-medium text-[#1a73e8] truncate'
+          : 'text-[11px] font-medium text-emerald-700 truncate';
       }
     }
 
-    function openFormForProduct(product, prefillData = null, errorMsg = '') {
-      stopCamera();
-      state.selectedProduct = product;
-      state.activeTab = 'scan';
-      state.scanStep = 'form';
-      setFormSavingState(false);
-      el.formProductName.textContent = product.name;
-      el.formProductBarcode.textContent = product.barcode;
+    function setFormSavingState(saving) {
+      state.isSubmitting = saving;
+      const isEdit = Boolean(state.editingRecord);
+      if (el.btnFormSave) el.btnFormSave.disabled = saving;
+      if (el.btnFormSaveLabel) {
+        if (isEdit) {
+          el.btnFormSaveLabel.textContent = saving ? 'Đang cập nhật...' : 'Lưu thay đổi';
+        } else {
+          el.btnFormSaveLabel.textContent = saving ? 'Đang ghi vào Google Sheets...' : 'Lưu & Quét tiếp';
+        }
+      }
+    }
+
+    function closeHsdFormModal_() {
+      if (state.isSubmitting) return;
+      if (state.editingRecord) {
+        state.editingRecord = null;
+        state.selectedProduct = null;
+        el.viewForm.classList.add('hidden');
+        renderNavigation();
+      } else {
+        state.scanStep = 'barcode';
+        renderNavigation();
+      }
+    }
+
+    function resetNsxHelperUI_() {
       el.nsxInput.value = '';
       el.shelfLifeInput.value = '';
       el.nsxCalcPreview.classList.add('hidden');
@@ -1856,6 +1898,19 @@
       if (nsxBody) nsxBody.classList.add('hidden');
       if (nsxLbl) nsxLbl.textContent = 'Mở';
       if (nsxChev) nsxChev.classList.remove('rotate-180');
+    }
+
+    function openFormForProduct(product, prefillData = null, errorMsg = '') {
+      stopCamera();
+      state.editingRecord = null;
+      state.selectedProduct = product;
+      state.activeTab = 'scan';
+      state.scanStep = 'form';
+      applyFormModeHeader_(false);
+      setFormSavingState(false);
+      el.formProductName.textContent = product.name;
+      el.formProductBarcode.textContent = product.barcode;
+      resetNsxHelperUI_();
       el.hsdInput.value = prefillData && prefillData.hsdDisplay ? prefillData.hsdDisplay : '';
       el.returnDaysInput.value = prefillData && prefillData.returnDays !== undefined
         ? String(prefillData.returnDays)
@@ -1876,6 +1931,64 @@
       updateHsdPreview();
       renderNavigation();
       setTimeout(() => el.hsdInput.focus(), 80);
+    }
+
+    function openEditModalForRecord_(recordId) {
+      if (!recordId) return;
+      if (String(recordId).indexOf('TEMP_') === 0) {
+        showToast('Sản phẩm đang lưu nền lên Google Sheets, vui lòng chờ 1 giây...', false, 1800);
+        return;
+      }
+      let rec = (state.history || []).find(r => r.id === recordId);
+      if (!rec) {
+        const evMatch = (state.calendarEvents || []).find(ev => ev.recordId === recordId);
+        if (evMatch) {
+          rec = {
+            id: evMatch.recordId,
+            barcode: evMatch.barcode || '',
+            name: evMatch.name || '',
+            category: evMatch.category || '',
+            hsdDisplay: evMatch.hsdDisplay || evMatch.dateDisplay || '',
+            returnDays: evMatch.returnDays > 0 ? evMatch.returnDays : null,
+            retDisplay: evMatch.retDisplay || '',
+            isReturnable: Boolean(evMatch.retDisplay && evMatch.returnDays > 0)
+          };
+        }
+      }
+      if (!rec) {
+        showToast('Không tìm thấy thông tin sản phẩm để sửa. Hãy bấm Sync.', true);
+        return;
+      }
+
+      stopCamera();
+      const oldHsdIso = parseHsdIso(rec.hsdDisplay) || '';
+      const oldRetIso = rec.retDisplay ? (parseHsdIso(rec.retDisplay) || '') : '';
+      state.editingRecord = Object.assign({}, rec, {
+        oldHsdIso: oldHsdIso,
+        oldRetIso: oldRetIso
+      });
+      state.selectedProduct = {
+        barcode: rec.barcode || '',
+        name: rec.name || '',
+        category: rec.category || '',
+        returnDays: rec.returnDays !== undefined ? rec.returnDays : null
+      };
+
+      applyFormModeHeader_(true);
+      setFormSavingState(false);
+      el.formProductName.textContent = rec.name || '';
+      el.formProductBarcode.textContent = rec.barcode || '(không có mã)';
+      resetNsxHelperUI_();
+      el.hsdInput.value = rec.hsdDisplay || '';
+      el.returnDaysInput.value = (rec.isReturnable && Number(rec.returnDays) > 0) ? String(rec.returnDays) : '0';
+      el.addCategoryPanel.classList.add('hidden');
+      el.formErrorAlert.classList.add('hidden');
+
+      rebuildCategoryDropdown(rec.category || '');
+      updateHsdPreview();
+      el.viewForm.classList.remove('hidden');
+      refreshLucideIn_(el.viewForm);
+      setTimeout(() => { el.hsdInput.focus(); el.hsdInput.select(); }, 60);
     }
 
     function formatHsdMask(raw) {
@@ -1965,7 +2078,7 @@
       return String(raw || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
     }
 
-    function checkLocalDuplicateBeforeSave(barcode, name, hsdDisplay, retDisplay, hasReturn) {
+    function checkLocalDuplicateBeforeSave(barcode, name, hsdDisplay, retDisplay, hasReturn, excludeRecordId = '') {
       const targetBc = normalizeComparableCode_(barcode);
       const targetName = normalizeComparableName_(name);
       const targetHsd = String(hsdDisplay || '').trim();
@@ -1973,6 +2086,7 @@
 
       for (let i = 0; i < state.history.length; i++) {
         const rec = state.history[i];
+        if (excludeRecordId && rec.id === excludeRecordId) continue;
         const recBc = normalizeComparableCode_(rec.barcode);
         const recName = normalizeComparableName_(rec.name);
         const sameProd = (targetBc && recBc && targetBc === recBc) || (!targetBc && targetName && recName === targetName);
@@ -1997,6 +2111,7 @@
 
       for (let j = 0; j < state.calendarEvents.length; j++) {
         const ev = state.calendarEvents[j];
+        if (excludeRecordId && ev.recordId === excludeRecordId) continue;
         const evBc = normalizeComparableCode_(ev.barcode);
         const evName = normalizeComparableName_(ev.name);
         const sameProd = (targetBc && evBc && targetBc === evBc) || (!targetBc && targetName && evName === targetName);
@@ -2050,11 +2165,145 @@
         return;
       }
 
+      const editRec = state.editingRecord;
       const productSnap = Object.assign({}, state.selectedProduct);
-      const localDupErr = checkLocalDuplicateBeforeSave(productSnap.barcode, productSnap.name, hsdDisplay, retDisplay, hasReturn);
+      const localDupErr = checkLocalDuplicateBeforeSave(
+        productSnap.barcode,
+        productSnap.name,
+        hsdDisplay,
+        retDisplay,
+        hasReturn,
+        editRec ? editRec.id : ''
+      );
       if (localDupErr) {
         el.formErrorText.textContent = localDupErr;
         el.formErrorAlert.classList.remove('hidden');
+        return;
+      }
+
+      // ===== CHẾ ĐỘ SỬA SẢN PHẨM =====
+      if (editRec) {
+        const sameHsd = hsdDisplay === String(editRec.hsdDisplay || '').trim();
+        const sameCat = chosenCat === String(editRec.category || '').trim();
+        const oldHasReturn = Boolean(editRec.isReturnable && Number(editRec.returnDays) > 0);
+        const sameRet = (hasReturn === oldHasReturn) && (!hasReturn || parsedReturn === Number(editRec.returnDays || 0));
+        if (sameHsd && sameCat && sameRet) {
+          closeHsdFormModal_();
+          showToast('Không có thay đổi nào.');
+          return;
+        }
+
+        const reqEpoch = state.authEpoch;
+        setFormSavingState(true);
+
+        google.script.run
+          .withSuccessHandler((res) => {
+            setFormSavingState(false);
+            if (reqEpoch !== state.authEpoch) return;
+            if (!res || !res.ok || !res.record) {
+              el.formErrorText.textContent = (res && res.message) || 'Không thể cập nhật sản phẩm trên Google Sheets.';
+              el.formErrorAlert.classList.remove('hidden');
+              return;
+            }
+
+            const oldId = res.oldRecordId || editRec.id;
+            const prevIdx = state.history.findIndex(r => r.id === oldId || r.id === editRec.id);
+            if (res.movedSheet) {
+              state.history = state.history.filter(r => r.id !== oldId && r.id !== editRec.id);
+              state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== oldId && ev.recordId !== editRec.id);
+              shiftRowIdsAfterDelete_(oldId);
+              if (prevIdx >= 0 && prevIdx <= state.history.length) {
+                state.history.splice(prevIdx, 0, res.record);
+              } else {
+                state.history.unshift(res.record);
+              }
+              (res.calendarEvents || []).forEach(ev => state.calendarEvents.push(ev));
+            } else {
+              if (prevIdx >= 0) state.history[prevIdx] = res.record;
+              else state.history.unshift(res.record);
+              state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== oldId && ev.recordId !== editRec.id);
+              (res.calendarEvents || []).forEach(ev => state.calendarEvents.push(ev));
+            }
+
+            // Đồng bộ cập nhật khóa trong state.baoTruocMap cục bộ nếu đổi HSD hoặc bỏ Xuất trả
+            const idPart = normalizeComparableCode_(res.record.barcode) || normalizeComparableName_(res.record.name);
+            const btMap = state.baoTruocMap || {};
+            let btChanged = false;
+            if (idPart) {
+              const oldHsdIso = editRec.oldHsdIso || '';
+              if (oldHsdIso && oldHsdIso !== hsdIso) {
+                const oldRedKey = `red|${idPart}|${oldHsdIso}`;
+                const newRedKey = `red|${idPart}|${hsdIso}`;
+                if (btMap[oldRedKey]) {
+                  const oldEntry = btMap[oldRedKey];
+                  delete btMap[oldRedKey];
+                  if (oldEntry.days > 0) {
+                    btMap[newRedKey] = {
+                      days: oldEntry.days,
+                      notifyDateIso: subtractDaysIso(hsdIso, oldEntry.days),
+                      updatedAt: ''
+                    };
+                  }
+                  btChanged = true;
+                }
+              }
+              if (editRec.isReturnable && editRec.oldRetIso) {
+                const oldGreenKey = `green|${idPart}|${editRec.oldHsdIso || editRec.oldRetIso}`;
+                if (btMap[oldGreenKey]) {
+                  const oldG = btMap[oldGreenKey];
+                  delete btMap[oldGreenKey];
+                  if (hasReturn && oldG.days > 0) {
+                    const newGreenKey = `green|${idPart}|${hsdIso || retIso}`;
+                    btMap[newGreenKey] = {
+                      days: oldG.days,
+                      notifyDateIso: subtractDaysIso(retIso, oldG.days),
+                      updatedAt: ''
+                    };
+                  }
+                  btChanged = true;
+                }
+              }
+            }
+            if (btChanged) {
+              const uid = state.user ? state.user.userId : '';
+              if (uid) saveLocalBaoTruocMap_(uid, btMap);
+            }
+
+            const prod = findProductFast_(res.record.barcode);
+            if (prod) {
+              prod.category = chosenCat;
+              prod.latestHsd = hsdDisplay;
+              prod.returnDays = hasReturn ? parsedReturn : null;
+            }
+
+            state.editingRecord = null;
+            state.selectedProduct = null;
+            el.viewForm.classList.add('hidden');
+            renderNavigation();
+            scheduleSaveUserSnapshot_();
+            scheduleBackgroundCalendarSync();
+            showToast(`Đã cập nhật "${res.record.name}"!`);
+          })
+          .withFailureHandler((err) => {
+            setFormSavingState(false);
+            if (reqEpoch !== state.authEpoch) return;
+            el.formErrorText.textContent = 'Lỗi cập nhật Google Sheets: ' + ((err && err.message) || err);
+            el.formErrorAlert.classList.remove('hidden');
+          })
+          .updateHsdRecord(
+            getAuthToken(),
+            editRec.id,
+            {
+              category: chosenCat,
+              hsdIso: hsdIso,
+              returnDays: rawReturn
+            },
+            {
+              barcode: editRec.barcode || '',
+              name: editRec.name || '',
+              hsdDisplay: editRec.hsdDisplay || ''
+            }
+          );
         return;
       }
 
@@ -2723,6 +2972,10 @@
         el.headerTitle.textContent = 'Danh mục riêng';
         el.headerSubtitle.textContent = `${state.categories.length} danh mục • ${state.user ? state.user.userId : ''}`;
         renderCatalog();
+      }
+
+      if (state.editingRecord) {
+        el.viewForm.classList.remove('hidden');
       }
 
       document.querySelectorAll('.nav-btn').forEach(btn => {
@@ -3639,6 +3892,13 @@
               </div>
               <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBaoVisual ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
               <div class="text-[11px] text-slate-600">HSD: ${escapeHtml(ev.hsdDisplay)} ${ev.category ? '• ' + escapeHtml(ev.category) : ''}</div>
+              <div class="mt-1 flex items-center gap-1.5">
+                <button data-edit-rec="${escapeHtml(ev.recordId)}" type="button" title="Sửa HSD, Xuất trả hoặc Danh mục"
+                  class="btn-edit-item inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-[#1a73e8] text-[10px] font-semibold shadow-2xs transition active:scale-95">
+                  <i data-lucide="pencil" class="w-3 h-3"></i>
+                  <span>Sửa</span>
+                </button>
+              </div>
             </div>
             <div class="flex flex-col gap-1 shrink-0">
               ${isRed ? `
@@ -4176,6 +4436,12 @@
           if (evObj) openBaoTruocModal_(evObj);
         });
       });
+      listEl.querySelectorAll('.btn-edit-item').forEach(b => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openEditModalForRecord_(b.dataset.editRec);
+        });
+      });
       listEl.querySelectorAll('.btn-move-grp-up').forEach(b => {
         b.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -4331,12 +4597,20 @@
               <h3 class="text-xs font-bold text-slate-900 mt-1">${escapeHtml(r.name)}</h3>
               <p class="text-[11px] font-mono text-slate-500">Mã: ${escapeHtml(r.barcode)} • HSD: ${escapeHtml(r.hsdDisplay)}</p>
             </div>
-            <button data-del-rec="${escapeHtml(r.id)}" class="btn-del-item p-1.5 text-slate-400 hover:text-rose-600 rounded-lg" title="Xóa bản ghi">
-              <i data-lucide="trash-2" class="w-4 h-4"></i>
-            </button>
+            <div class="flex items-center gap-1 shrink-0">
+              <button data-edit-rec="${escapeHtml(r.id)}" type="button" class="btn-edit-item p-1.5 text-slate-400 hover:text-[#1a73e8] hover:bg-blue-50 rounded-lg transition" title="Sửa sản phẩm">
+                <i data-lucide="pencil" class="w-4 h-4"></i>
+              </button>
+              <button data-del-rec="${escapeHtml(r.id)}" type="button" class="btn-del-item p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition" title="Xóa bản ghi">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              </button>
+            </div>
           </div>
         `).join('');
 
+        el.historyList.querySelectorAll('.btn-edit-item').forEach(btn => {
+          btn.addEventListener('click', () => openEditModalForRecord_(btn.dataset.editRec));
+        });
         el.historyList.querySelectorAll('.btn-del-item').forEach(btn => {
           btn.addEventListener('click', () => deleteRecord(btn.dataset.delRec, btn));
         });
@@ -4413,6 +4687,13 @@
                 </div>
                 <div class="text-xs font-bold text-slate-900 mt-1 ${isHet ? 'strike-red text-rose-700' : (isBaoVisual ? 'line-through text-slate-500' : '')}">${escapeHtml(ev.name)}</div>
                 <div class="text-[11px] text-slate-600">HSD: <strong>${escapeHtml(ev.hsdDisplay || formatDisplayDate(ev.dateIso))}</strong>${ev.barcode ? ' • <span class="font-mono">' + escapeHtml(ev.barcode) + '</span>' : ''}</div>
+                <div class="mt-1 flex items-center gap-1.5">
+                  <button data-edit-rec="${escapeHtml(ev.recordId)}" type="button" title="Sửa HSD, Xuất trả hoặc Danh mục"
+                    class="btn-edit-item inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-[#1a73e8] text-[10px] font-semibold shadow-2xs transition active:scale-95">
+                    <i data-lucide="pencil" class="w-3 h-3"></i>
+                    <span>Sửa</span>
+                  </button>
+                </div>
               </div>
               <div class="flex flex-col gap-1 shrink-0">
                 ${isRed ? `
@@ -4459,6 +4740,12 @@
         b.addEventListener('click', () => {
           const evObj = entryByKey[b.dataset.btEditKey];
           if (evObj) openBaoTruocModal_(evObj);
+        });
+      });
+      el.historyList.querySelectorAll('.btn-edit-item').forEach(b => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openEditModalForRecord_(b.dataset.editRec);
         });
       });
       refreshLucideIn_(el.historyList);
@@ -4548,9 +4835,12 @@
     });
 
     function rebuildCategoryDropdown(selectedCat) {
+      const selClean = String(selectedCat || '').trim();
+      const hasSelInList = selClean && state.categories.some(c => c.toLowerCase() === selClean.toLowerCase());
+      const optionsList = hasSelInList || !selClean ? state.categories : [selClean].concat(state.categories);
       el.categorySelect.innerHTML =
         `<option value="">-- Chọn danh mục (${state.categories.length}) --</option>` +
-        state.categories.map(c => `<option value="${escapeHtml(c)}" ${c === selectedCat ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('');
+        optionsList.map(c => `<option value="${escapeHtml(c)}" ${selClean && c.toLowerCase() === selClean.toLowerCase() ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('');
       if (el.categoryCountHint) {
         el.categoryCountHint.textContent = state.categories.length > 0
           ? `${state.categories.length} danh mục riêng`
@@ -4575,11 +4865,8 @@
     document.getElementById('excelFilterSearch')?.addEventListener('input', renderExcelFilterList);
 
     document.getElementById('btnHeaderLeft')?.addEventListener('click', () => {
-      if (state.activeTab === 'scan' && state.scanStep === 'form') {
-        if (!state.isSubmitting) {
-          state.scanStep = 'barcode';
-          renderNavigation();
-        }
+      if (state.editingRecord || (state.activeTab === 'scan' && state.scanStep === 'form')) {
+        closeHsdFormModal_();
       } else if (state.activeTab !== 'scan') {
         state.activeTab = 'scan';
         state.scanStep = 'barcode';
@@ -4814,8 +5101,8 @@
     document.querySelectorAll('.ret-preset-btn').forEach(btn => {
       btn.addEventListener('click', () => { el.returnDaysInput.value = btn.dataset.retDays; updateHsdPreview(); });
     });
-    document.getElementById('btnFormCancel').addEventListener('click', () => { if (!state.isSubmitting) { state.scanStep = 'barcode'; renderNavigation(); } });
-    document.getElementById('btnFormCloseX').addEventListener('click', () => { if (!state.isSubmitting) { state.scanStep = 'barcode'; renderNavigation(); } });
+    document.getElementById('btnFormCancel').addEventListener('click', closeHsdFormModal_);
+    document.getElementById('btnFormCloseX').addEventListener('click', closeHsdFormModal_);
     document.getElementById('btnSync').addEventListener('click', () => loadFromSheets(true));
     document.getElementById('btnToggleAddCategory').addEventListener('click', () => {
       el.addCategoryPanel.classList.toggle('hidden');
@@ -5027,7 +5314,7 @@
     (function initModalBackdropClose() {
       const backdropBindings = [
         { id: 'calDayModal', close: closeCalDayModal },
-        { id: 'viewForm', close: () => { if (!state.isSubmitting) { state.scanStep = 'barcode'; renderNavigation(); } } },
+        { id: 'viewForm', close: closeHsdFormModal_ },
         { id: 'userAccountModal', close: () => document.getElementById('userAccountModal')?.classList.add('hidden') },
         { id: 'notifyModal', close: () => document.getElementById('notifyModal')?.classList.add('hidden') },
         { id: 'excelFilterModal', close: () => document.getElementById('excelFilterModal')?.classList.add('hidden') },

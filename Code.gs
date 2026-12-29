@@ -999,6 +999,44 @@ function deleteBaoTruocRowsByKeys_(ss, userId, itemKeysRaw) {
   return deleted;
 }
 
+function migrateBaoTruocKeyOnEdit_(ss, userId, oldKeyRaw, newKeyRaw, newBaseIso, tz) {
+  const uid = normalizeUserId_(userId);
+  const oldKey = String(oldKeyRaw || '').trim();
+  const newKey = String(newKeyRaw || '').trim();
+  if (!uid || !oldKey) return false;
+  if (oldKey === newKey) return false;
+
+  const sheet = ss.getSheetByName(SHEET_BAO_TRUOC);
+  if (!sheet || sheet.getLastRow() < 2) return false;
+
+  const lastRow = sheet.getLastRow();
+  const vals = sheet.getRange(2, 1, lastRow - 1, Math.max(5, sheet.getLastColumn())).getValues();
+  let changed = false;
+  const updatedAt = Utilities.formatDate(new Date(), tz || APP_TIMEZONE, 'dd/MM/yyyy HH:mm');
+
+  for (let i = vals.length - 1; i >= 0; i--) {
+    if (!rowBelongsToUser_(vals[i][0], uid)) continue;
+    if (String(vals[i][1] || '').trim() !== oldKey) continue;
+
+    if (!newKey || !newBaseIso) {
+      sheet.deleteRow(i + 2);
+      changed = true;
+    } else {
+      const days = parseInt(vals[i][2], 10);
+      if (Number.isInteger(days) && days > 0) {
+        const newNotifyIso = addDaysIso_(newBaseIso, -days);
+        if (newNotifyIso) {
+          const rowData = [uid, newKey, String(days), newNotifyIso, updatedAt];
+          sheet.getRange(i + 2, 1, 1, 5).setNumberFormats([['@', '@', '@', '@', '@']]).setValues([rowData]);
+          changed = true;
+        }
+      }
+    }
+  }
+  if (changed) invalidateUserBaoTruocCache_(uid);
+  return changed;
+}
+
 function getUserBaoTruocMap_(ss, userId, forceReload) {
   const uid = normalizeUserId_(userId);
   const result = {};
@@ -2438,6 +2476,336 @@ function deleteHsdRecord(token, recordId, meta) {
   }
 }
 
+
+function updateHsdRecord(token, recordId, payload, meta) {
+  const user = requireUserSession_(token);
+  const data = payload || {};
+  const info = meta || {};
+
+  const category = String(data.category || '').trim();
+  if (!category) {
+    return { ok: false, message: 'Vui lòng chọn 1 danh mục sản phẩm trước khi lưu.' };
+  }
+
+  const hsdIso = String(data.hsdIso || '').trim();
+  const hsdDate = parseIsoToDate_(hsdIso);
+  if (!hsdDate) {
+    return { ok: false, message: 'Hạn sử dụng (HSD) không hợp lệ.' };
+  }
+
+  const rawReturn = data.returnDays;
+  const isEmptyReturn = rawReturn === '' || rawReturn === null || rawReturn === undefined;
+  const parsedReturn = isEmptyReturn ? 0 : Number(rawReturn);
+  const hasReturn = !isEmptyReturn && !isNaN(parsedReturn) && parsedReturn > 0;
+
+  const retIso = hasReturn ? addDaysIso_(hsdIso, -parsedReturn) : '';
+  const retDate = hasReturn ? parseIsoToDate_(retIso) : '';
+
+  const tz = APP_TIMEZONE;
+  const hsdDisplay = Utilities.formatDate(hsdDate, tz, 'dd/MM/yyyy');
+  const retDisplay = retDate ? Utilities.formatDate(retDate, tz, 'dd/MM/yyyy') : '';
+
+  if (hasReturn && (!retDate || retIso >= hsdIso)) {
+    return {
+      ok: false,
+      wrongMailDate: true,
+      message: 'Sai ngày báo mail: Ngày dự tính báo mail (' + (retDisplay || retIso || 'trống') + ') phải trước ngày HSD (' + hsdDisplay + ').'
+    };
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    throw new Error('Hệ thống đang bận đồng bộ, vui lòng thử lại sau 2 giây.');
+  }
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const rawId = String(recordId || '').trim();
+    const parts = rawId.split('_');
+    const prefix = parts[0];
+    const rowIdx = parseInt(parts[1], 10);
+
+    let foundSheet = null;
+    let foundIsXt = false;
+    let foundRowIdx = -1;
+    let foundSchema = null;
+    let foundRowVals = null;
+
+    // 1. Tìm nhanh đúng dòng theo recordId
+    if ((prefix === 'XT' || prefix === 'KOXT') && Number.isInteger(rowIdx) && rowIdx >= 2) {
+      const isXt = prefix === 'XT';
+      const sh = isXt
+        ? (ss.getSheetByName(SHEET_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_XUAT_TRA))
+        : (ss.getSheetByName(SHEET_KO_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA));
+      if (sh && rowIdx <= sh.getLastRow()) {
+        const schema = getSheetSchemaFast_(ss, sh, isXt ? HEADERS_XUAT_TRA : HEADERS_KO_XUAT_TRA, isXt);
+        const rVals = sh.getRange(rowIdx, 1, 1, Math.max(schema.lastCol, schema.uCol + 1)).getValues()[0];
+        if (rowBelongsToUser_(rVals[schema.uCol], user.userId)) {
+          const rBc = formatBarcodeCell_(rVals[schema.cBc]);
+          const rHsdIso = parseSheetDateToIso_(rVals[schema.cHsd], tz);
+          const rHsdDisp = rHsdIso ? formatIsoToDisplay_(rHsdIso) : '';
+          const bcOk = !info.barcode || !rBc || barcodesMatch_(rBc, info.barcode);
+          const hsdOk = !info.hsdDisplay || !rHsdDisp || rHsdDisp === String(info.hsdDisplay).trim();
+          if (bcOk && hsdOk) {
+            foundSheet = sh;
+            foundIsXt = isXt;
+            foundRowIdx = rowIdx;
+            foundSchema = schema;
+            foundRowVals = rVals;
+          }
+        }
+      }
+    }
+
+    // 2. Fallback tìm theo barcode/tên + HSD cũ nếu chỉ số dòng đã dịch chuyển
+    if (foundRowIdx < 2 && (info.barcode || info.name)) {
+      const targetBc = formatBarcodeCell_(info.barcode);
+      const targetName = String(info.name || '').normalize('NFC').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+      const targetHsd = String(info.hsdDisplay || '').trim();
+      const searchOrder = prefix === 'KOXT' ? [false, true] : [true, false];
+
+      for (let sIdx = 0; sIdx < searchOrder.length && foundRowIdx < 2; sIdx++) {
+        const isXt = searchOrder[sIdx];
+        const sh = isXt
+          ? (ss.getSheetByName(SHEET_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_XUAT_TRA))
+          : (ss.getSheetByName(SHEET_KO_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA));
+        if (!sh || sh.getLastRow() <= 1) continue;
+        const schema = getSheetSchemaFast_(ss, sh, isXt ? HEADERS_XUAT_TRA : HEADERS_KO_XUAT_TRA, isXt);
+        const vals = sh.getDataRange().getValues();
+        for (let i = 1; i < vals.length; i++) {
+          if (!rowBelongsToUser_(vals[i][schema.uCol], user.userId)) continue;
+          const rBc = formatBarcodeCell_(vals[i][schema.cBc]);
+          const rName = String(vals[i][schema.cName] || '').normalize('NFC').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+          const rHsdIso = parseSheetDateToIso_(vals[i][schema.cHsd], tz);
+          const rHsdDisp = rHsdIso ? formatIsoToDisplay_(rHsdIso) : '';
+          const prodMatch = targetBc ? barcodesMatch_(rBc, targetBc) : (targetName && rName === targetName);
+          if (prodMatch && (!targetHsd || rHsdDisp === targetHsd)) {
+            foundSheet = sh;
+            foundIsXt = isXt;
+            foundRowIdx = i + 1;
+            foundSchema = schema;
+            foundRowVals = vals[i];
+            break;
+          }
+        }
+      }
+    }
+
+    if (foundRowIdx < 2 || !foundSheet || !foundSchema || !foundRowVals) {
+      return {
+        ok: false,
+        message: 'Không tìm thấy dòng sản phẩm thuộc tài khoản của bạn trên Google Sheets. Hãy bấm Sync.'
+      };
+    }
+
+    // Luôn giữ nguyên Barcode & Tên sản phẩm gốc trên Google Sheets
+    const barcode = formatBarcodeCell_(foundRowVals[foundSchema.cBc]);
+    const name = String(foundRowVals[foundSchema.cName] || info.name || '').trim();
+    const oldHsdIso = parseSheetDateToIso_(foundRowVals[foundSchema.cHsd], tz);
+    const oldRetIso = foundIsXt ? parseSheetDateToIso_(foundRowVals[foundSchema.cRetDate], tz) : '';
+    const oldRecordId = (foundIsXt ? 'XT_' : 'KOXT_') + foundRowIdx;
+
+    // Giữ nguyên trạng thái hiện tại của sản phẩm
+    let prevGreenStatus = '';
+    let prevRedStatus = '';
+    if (foundIsXt) {
+      const parsedSt = parseMergedReturnStatus_(foundRowVals[foundSchema.cStatus]);
+      prevGreenStatus = parsedSt.green;
+      prevRedStatus = parsedSt.red;
+    } else {
+      prevRedStatus = normalizeStatusCode_(foundRowVals[foundSchema.cStatus]);
+    }
+
+    // Kiểm tra trùng với các dòng KHÁC (bỏ qua chính dòng đang sửa)
+    const bcClean = barcode.replace(/^0+/, '').toLowerCase();
+    const nameClean = String(name || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+    const idPart = bcClean || nameClean;
+    const checkTabs = [
+      { isXt: true, sh: ss.getSheetByName(SHEET_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_XUAT_TRA) },
+      { isXt: false, sh: ss.getSheetByName(SHEET_KO_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA) }
+    ];
+    for (let t = 0; t < checkTabs.length; t++) {
+      const sh = checkTabs[t].sh;
+      const isXt = checkTabs[t].isXt;
+      if (!sh || sh.getLastRow() <= 1) continue;
+      const sc = getSheetSchemaFast_(ss, sh, isXt ? HEADERS_XUAT_TRA : HEADERS_KO_XUAT_TRA, isXt);
+      const vals = sh.getDataRange().getValues();
+      for (let i = 1; i < vals.length; i++) {
+        const curRowNum = i + 1;
+        if (isXt === foundIsXt && curRowNum === foundRowIdx) continue;
+        if (!rowBelongsToUser_(vals[i][sc.uCol], user.userId)) continue;
+        const rBcClean = formatBarcodeCell_(vals[i][sc.cBc]).replace(/^0+/, '').toLowerCase();
+        const rNameClean = String(vals[i][sc.cName] || '').replace(/[\u00A0\s]+/g, ' ').trim().toLowerCase();
+        const rIdPart = rBcClean || rNameClean;
+        if (!rIdPart || rIdPart !== idPart) continue;
+        const rHsdIso = parseSheetDateToIso_(vals[i][sc.cHsd], tz);
+        const rHsdDisp = rHsdIso ? formatIsoToDisplay_(rHsdIso) : '';
+        if (rHsdDisp === hsdDisplay) {
+          return {
+            ok: false,
+            duplicate: true,
+            message: 'Trùng dữ liệu! Sản phẩm "' + name + '" với HSD ' + hsdDisplay + ' đã tồn tại ở dòng khác.'
+          };
+        }
+      }
+    }
+
+    let movedSheet = false;
+    let newRecordId = oldRecordId;
+    let targetSheetName = foundSheet.getName();
+    let finalGreenStatus = hasReturn ? prevGreenStatus : '';
+    let finalRedStatus = prevRedStatus;
+    let finalRawStatusText = '';
+
+    if (foundIsXt && hasReturn) {
+      // Sửa ngay tại tab Xuất trả
+      foundSheet.getRange(foundRowIdx, foundSchema.cCat + 1).setNumberFormat('@').setValue(category);
+      foundSheet.getRange(foundRowIdx, foundSchema.cRetDate + 1).setNumberFormat('dd/mm/yyyy').setValue(retDate);
+      foundSheet.getRange(foundRowIdx, foundSchema.cHsd + 1).setNumberFormat('dd/mm/yyyy').setValue(hsdDate);
+      finalRawStatusText = formatMergedReturnStatus_(finalGreenStatus, finalRedStatus);
+    } else if (!foundIsXt && !hasReturn) {
+      // Sửa ngay tại tab Ko Xuất trả
+      foundSheet.getRange(foundRowIdx, foundSchema.cCat + 1).setNumberFormat('@').setValue(category);
+      foundSheet.getRange(foundRowIdx, foundSchema.cHsd + 1).setNumberFormat('dd/mm/yyyy').setValue(hsdDate);
+      finalRawStatusText = statusCodeToLabel_(finalRedStatus);
+    } else if (!foundIsXt && hasReturn) {
+      // Chuyển từ Ko Xuất trả -> Xuất trả
+      const xtSheet = ss.getSheetByName(SHEET_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_XUAT_TRA) || getOrCreateSheet_(ss, SHEET_XUAT_TRA, ALIASES_XUAT_TRA, HEADERS_XUAT_TRA);
+      const xtSchema = getSheetSchemaFast_(ss, xtSheet, HEADERS_XUAT_TRA, true);
+      const numCols = Math.max(xtSchema.lastCol, xtSchema.uCol + 1, 7);
+      const newRow = new Array(numCols).fill('');
+      const formats = new Array(numCols).fill('@');
+      finalGreenStatus = '';
+      finalRawStatusText = formatMergedReturnStatus_(finalGreenStatus, finalRedStatus);
+      newRow[xtSchema.cBc] = barcode;
+      newRow[xtSchema.cName] = name;
+      newRow[xtSchema.cCat] = category;
+      newRow[xtSchema.cRetDate] = retDate;
+      newRow[xtSchema.cHsd] = hsdDate;
+      newRow[xtSchema.cStatus] = finalRawStatusText;
+      newRow[xtSchema.uCol] = user.userId;
+      formats[xtSchema.cRetDate] = 'dd/mm/yyyy';
+      formats[xtSchema.cHsd] = 'dd/mm/yyyy';
+
+      const nextRow = xtSheet.getLastRow() + 1;
+      xtSheet.getRange(nextRow, 1, 1, numCols).setNumberFormats([formats]).setValues([newRow]);
+      foundSheet.deleteRow(foundRowIdx);
+
+      movedSheet = true;
+      newRecordId = 'XT_' + nextRow;
+      targetSheetName = xtSheet.getName();
+    } else {
+      // Chuyển từ Xuất trả -> Ko Xuất trả
+      const koXtSheet = ss.getSheetByName(SHEET_KO_XUAT_TRA) || findSheetByAliases_(ss, ALIASES_KO_XUAT_TRA) || getOrCreateSheet_(ss, SHEET_KO_XUAT_TRA, ALIASES_KO_XUAT_TRA, HEADERS_KO_XUAT_TRA);
+      const koSchema = getSheetSchemaFast_(ss, koXtSheet, HEADERS_KO_XUAT_TRA, false);
+      const numCols = Math.max(koSchema.lastCol, koSchema.uCol + 1, 6);
+      const newRow = new Array(numCols).fill('');
+      const formats = new Array(numCols).fill('@');
+      finalGreenStatus = '';
+      finalRawStatusText = statusCodeToLabel_(finalRedStatus);
+      newRow[koSchema.cBc] = barcode;
+      newRow[koSchema.cName] = name;
+      newRow[koSchema.cCat] = category;
+      newRow[koSchema.cHsd] = hsdDate;
+      newRow[koSchema.cStatus] = finalRawStatusText;
+      newRow[koSchema.uCol] = user.userId;
+      formats[koSchema.cHsd] = 'dd/mm/yyyy';
+
+      const nextRow = koXtSheet.getLastRow() + 1;
+      koXtSheet.getRange(nextRow, 1, 1, numCols).setNumberFormats([formats]).setValues([newRow]);
+      foundSheet.deleteRow(foundRowIdx);
+
+      movedSheet = true;
+      newRecordId = 'KOXT_' + nextRow;
+      targetSheetName = koXtSheet.getName();
+    }
+
+    // Đồng bộ cập nhật khóa trong tab Bao_Truoc nếu HSD thay đổi hoặc bỏ Xuất trả
+    try {
+      if (idPart) {
+        if (oldHsdIso && oldHsdIso !== hsdIso) {
+          migrateBaoTruocKeyOnEdit_(ss, user.userId, 'red|' + idPart + '|' + oldHsdIso, 'red|' + idPart + '|' + hsdIso, hsdIso, tz);
+        }
+        if (foundIsXt && oldRetIso) {
+          const oldGreenKey = 'green|' + idPart + '|' + (oldHsdIso || oldRetIso);
+          if (!hasReturn) {
+            migrateBaoTruocKeyOnEdit_(ss, user.userId, oldGreenKey, '', '', tz);
+          } else if (oldHsdIso !== hsdIso || oldRetIso !== retIso) {
+            migrateBaoTruocKeyOnEdit_(ss, user.userId, oldGreenKey, 'green|' + idPart + '|' + (hsdIso || retIso), retIso, tz);
+          }
+        }
+      }
+    } catch (_) {}
+
+    SpreadsheetApp.flush();
+    invalidateRecordsCache_(user.userId);
+
+    const updatedRecord = {
+      id: newRecordId,
+      barcode: barcode,
+      name: name,
+      category: category,
+      hsdDisplay: hsdDisplay,
+      returnDays: hasReturn ? parsedReturn : null,
+      retDisplay: retDisplay,
+      createdAt: targetSheetName,
+      isReturnable: hasReturn,
+      targetSheet: targetSheetName,
+      greenStatus: finalGreenStatus,
+      redStatus: finalRedStatus,
+      rawStatusText: finalRawStatusText
+    };
+
+    const updatedEvents = [];
+    if (hasReturn) {
+      updatedEvents.push({
+        eventId: newRecordId + '__green',
+        recordId: newRecordId,
+        barcode: barcode,
+        name: name,
+        category: category,
+        type: 'green',
+        dateIso: retIso,
+        dateDisplay: retDisplay,
+        hsdIso: hsdIso,
+        hsdDisplay: hsdDisplay,
+        hsdShort: hsdDisplay.slice(0, 5),
+        retDisplay: retDisplay,
+        returnDays: parsedReturn,
+        note: '',
+        status: finalGreenStatus
+      });
+    }
+    updatedEvents.push({
+      eventId: newRecordId + '__red',
+      recordId: newRecordId,
+      barcode: barcode,
+      name: name,
+      category: category,
+      type: 'red',
+      dateIso: hsdIso,
+      dateDisplay: hsdDisplay,
+      hsdIso: hsdIso,
+      hsdDisplay: hsdDisplay,
+      hsdShort: hsdDisplay.slice(0, 5),
+      retDisplay: retDisplay,
+      returnDays: hasReturn ? parsedReturn : 0,
+      note: '',
+      status: finalRedStatus
+    });
+
+    return {
+      ok: true,
+      movedSheet: movedSheet,
+      oldRecordId: oldRecordId,
+      targetSheet: targetSheetName,
+      record: updatedRecord,
+      calendarEvents: updatedEvents
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 // ==================== LỌC DỮ LIỆU RIÊNG THEO TỪNG USER_ID ====================
 
 function collectRecordsAndEvents_(ss, tz, userId) {
@@ -2816,6 +3184,7 @@ function doPost(e) {
       saveHsdRecordsBatch: saveHsdRecordsBatch,
       syncCalendarAndRemindersInBackground: syncCalendarAndRemindersInBackground,
       updateEventStatus: updateEventStatus,
+      updateHsdRecord: updateHsdRecord,
       deleteHsdRecord: deleteHsdRecord,
       addCustomCategory: addCustomCategory,
       copyDefaultCategoriesForUser: copyDefaultCategoriesForUser,
