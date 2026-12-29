@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v41)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v42)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script defer src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -1138,6 +1138,7 @@
       calSelectedIso: null,
       calFilter: 'both',
       histFilter: 'bao_truoc',
+      historyAllLimit: 50,
       selectedCategoryKeys: [],
       activeTab: 'scan',
       scanStep: 'barcode',
@@ -2278,6 +2279,9 @@
       const rawBtForm = (document.getElementById('formBaoTruocDaysInput')?.value || '').replace(/\D/g, '');
       const parsedBtForm = rawBtForm === '' ? 0 : parseInt(rawBtForm, 10);
       const btDaysForm = (Number.isInteger(parsedBtForm) && parsedBtForm > 0) ? parsedBtForm : 0;
+      if (state.editingRecord && state.editingRecord.redStatus === 'het' && btDaysForm > 0) {
+        showToast('Lưu ý: SP đang ở trạng thái Hết nên ô Báo trước vàng sẽ ẩn trên Lịch cho tới khi bỏ Hết.', false, 3600);
+      }
 
       // ===== CHẾ ĐỘ SỬA SẢN PHẨM (Đóng modal ngay + Lưu nền tuần tự) =====
       if (editRec) {
@@ -5267,7 +5271,10 @@
           el.historyList.innerHTML = `<div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">Chưa có dữ liệu của bạn.</div>`;
           return;
         }
-        el.historyList.innerHTML = filtered.map(r => `
+        const limit = Math.max(50, Number(state.historyAllLimit || 50));
+        const visibleRows = filtered.slice(0, limit);
+        const remaining = filtered.length - visibleRows.length;
+        el.historyList.innerHTML = visibleRows.map(r => `
           <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200 flex justify-between items-start gap-2">
             <div class="min-w-0">
               <div class="flex items-center gap-1.5 flex-wrap">
@@ -5289,7 +5296,15 @@
               </button>
             </div>
           </div>
-        `).join('');
+        `).join('') + (remaining > 0 ? `
+          <button id="btnLoadMoreHistory" type="button" class="w-full py-2.5 rounded-xl bg-white hover:bg-blue-50 border border-blue-200 text-[#1a73e8] text-xs font-bold transition">
+            Xem thêm ${Math.min(remaining, 100)} sản phẩm (còn ${remaining} SP)
+          </button>
+        ` : '');
+        document.getElementById('btnLoadMoreHistory')?.addEventListener('click', () => {
+          state.historyAllLimit = limit + 100;
+          renderHistory();
+        });
 
         el.historyList.querySelectorAll('.btn-edit-item').forEach(btn => {
           btn.addEventListener('click', () => openEditModalForRecord_(btn.dataset.editRec));
@@ -6108,11 +6123,12 @@
       if (historySearchTimer_) clearTimeout(historySearchTimer_);
       historySearchTimer_ = setTimeout(() => {
         historySearchTimer_ = null;
+        state.historyAllLimit = 50;
         renderHistory();
       }, 140);
     });
     document.querySelectorAll('.hist-filter-btn').forEach(btn => {
-      btn.addEventListener('click', () => { state.histFilter = btn.dataset.histFilter; renderHistory(); });
+      btn.addEventListener('click', () => { state.histFilter = btn.dataset.histFilter; state.historyAllLimit = 50; renderHistory(); });
     });
 
     document.getElementById('btnNotifyOpen').addEventListener('click', () => {
