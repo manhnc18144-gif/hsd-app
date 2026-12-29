@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v38)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v39)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script defer src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -379,6 +379,18 @@
               </div>
             </div>
 
+            <div class="flex flex-wrap items-center gap-1">
+              <span class="text-[10px] text-slate-400 mr-0.5">Ngày trả:</span>
+              <button type="button" data-ret-days="0" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-rose-100 text-rose-800 font-semibold">0</button>
+              <button type="button" data-ret-days="3" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">3</button>
+              <button type="button" data-ret-days="5" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">5</button>
+              <button type="button" data-ret-days="8" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">8</button>
+              <button type="button" data-ret-days="10" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">10</button>
+              <button type="button" data-ret-days="30" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">30</button>
+              <button type="button" data-ret-days="60" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">60</button>
+              <button type="button" data-ret-days="90" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">90</button>
+            </div>
+
             <div class="rounded-xl p-2.5 border border-amber-300 space-y-1.5" style="background-color: #FFF6CC;">
               <div class="flex items-center justify-between gap-2">
                 <label for="formBaoTruocDaysInput" class="text-xs font-bold text-amber-950 flex items-center gap-1.5">
@@ -406,18 +418,6 @@
                 <button type="button" data-form-bt-days="14" class="form-bt-preset-btn text-[10px] px-2 py-0.5 rounded-lg bg-white/90 border border-amber-300 text-amber-900 font-semibold">14</button>
                 <button type="button" data-form-bt-days="30" class="form-bt-preset-btn text-[10px] px-2 py-0.5 rounded-lg bg-white/90 border border-amber-300 text-amber-900 font-semibold">30</button>
               </div>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-1">
-              <span class="text-[10px] text-slate-400 mr-0.5">Ngày trả:</span>
-              <button type="button" data-ret-days="0" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-rose-100 text-rose-800 font-semibold">0</button>
-              <button type="button" data-ret-days="3" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">3</button>
-              <button type="button" data-ret-days="5" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">5</button>
-              <button type="button" data-ret-days="8" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">8</button>
-              <button type="button" data-ret-days="10" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">10</button>
-              <button type="button" data-ret-days="30" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">30</button>
-              <button type="button" data-ret-days="60" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">60</button>
-              <button type="button" data-ret-days="90" class="ret-preset-btn text-[11px] px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium">90</button>
             </div>
 
             <div id="returnPreviewBox" class="hidden bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs p-2.5 rounded-xl space-y-1">
