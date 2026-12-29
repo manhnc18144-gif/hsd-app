@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v40)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v41)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script defer src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -895,8 +895,8 @@
       try {
         const uid = state.user ? String(state.user.userId || '').trim().toUpperCase() : '';
         if (!uid) return;
-        const cleanHistory = (state.history || []).filter(r => r && String(r.id || '').indexOf('TEMP_') !== 0);
-        const cleanEvents = (state.calendarEvents || []).filter(ev => ev && String(ev.recordId || '').indexOf('TEMP_') !== 0);
+        const cleanHistory = (state.history || []).filter(r => r && String(r.id || '').indexOf('TEMP_') !== 0 && !r._pendingSync);
+        const cleanEvents = (state.calendarEvents || []).filter(ev => ev && String(ev.recordId || '').indexOf('TEMP_') !== 0 && !ev._pendingSync);
         localStorage.setItem(USER_SNAPSHOT_PREFIX + uid, JSON.stringify({
           savedAt: Date.now(),
           user: state.user,
@@ -1990,9 +1990,9 @@
       setTimeout(() => el.hsdInput.focus(), 80);
     }
 
-    function openEditModalForRecord_(recordId) {
+    function openEditModalForRecord_(recordId, prefillData = null, errorMsg = '') {
       if (!recordId) return;
-      if (String(recordId).indexOf('TEMP_') === 0) {
+      if (String(recordId).indexOf('TEMP_') === 0 || isRecordPendingEdit_(recordId)) {
         showToast('Sản phẩm đang lưu nền lên Google Sheets, vui lòng chờ 1 giây...', false, 1800);
         return;
       }
@@ -2042,14 +2042,25 @@
       el.formProductName.textContent = rec.name || '';
       el.formProductBarcode.textContent = rec.barcode || '(không có mã)';
       resetNsxHelperUI_();
-      el.hsdInput.value = rec.hsdDisplay || '';
-      el.returnDaysInput.value = (rec.isReturnable && Number(rec.returnDays) > 0) ? String(rec.returnDays) : '0';
+      el.hsdInput.value = (prefillData && prefillData.hsdDisplay !== undefined) ? prefillData.hsdDisplay : (rec.hsdDisplay || '');
+      el.returnDaysInput.value = (prefillData && prefillData.returnDays !== undefined)
+        ? String(prefillData.returnDays)
+        : ((rec.isReturnable && Number(rec.returnDays) > 0) ? String(rec.returnDays) : '0');
       const btFormInp = document.getElementById('formBaoTruocDaysInput');
-      if (btFormInp) btFormInp.value = oldBaoTruocDays > 0 ? String(oldBaoTruocDays) : '';
+      if (btFormInp) {
+        btFormInp.value = (prefillData && prefillData.baoTruocDays !== undefined)
+          ? String(prefillData.baoTruocDays)
+          : (oldBaoTruocDays > 0 ? String(oldBaoTruocDays) : '');
+      }
       el.addCategoryPanel.classList.add('hidden');
-      el.formErrorAlert.classList.add('hidden');
+      if (errorMsg) {
+        el.formErrorText.textContent = errorMsg;
+        el.formErrorAlert.classList.remove('hidden');
+      } else {
+        el.formErrorAlert.classList.add('hidden');
+      }
 
-      rebuildCategoryDropdown(rec.category || '');
+      rebuildCategoryDropdown((prefillData && prefillData.category !== undefined) ? prefillData.category : (rec.category || ''));
       updateHsdPreview();
       el.viewForm.classList.remove('hidden');
       refreshLucideIn_(el.viewForm);
@@ -2268,8 +2279,13 @@
       const parsedBtForm = rawBtForm === '' ? 0 : parseInt(rawBtForm, 10);
       const btDaysForm = (Number.isInteger(parsedBtForm) && parsedBtForm > 0) ? parsedBtForm : 0;
 
-      // ===== CHẾ ĐỘ SỬA SẢN PHẨM =====
+      // ===== CHẾ ĐỘ SỬA SẢN PHẨM (Đóng modal ngay + Lưu nền tuần tự) =====
       if (editRec) {
+        if (isRecordPendingEdit_(editRec.id)) {
+          el.formErrorText.textContent = 'Sản phẩm này đang lưu thay đổi trước đó ở nền, vui lòng chờ 1 giây.';
+          el.formErrorAlert.classList.remove('hidden');
+          return;
+        }
         const sameHsd = hsdDisplay === String(editRec.hsdDisplay || '').trim();
         const sameCat = chosenCat === String(editRec.category || '').trim();
         const oldHasReturn = Boolean(editRec.isReturnable && Number(editRec.returnDays) > 0);
@@ -2281,148 +2297,65 @@
           return;
         }
 
-        const reqEpoch = state.authEpoch;
-        setFormSavingState(true);
+        const idPartLocal = normalizeComparableCode_(editRec.barcode) || normalizeComparableName_(editRec.name);
+        const oldHsdIso = editRec.oldHsdIso || '';
+        const oldRedKey = (idPartLocal && oldHsdIso) ? `red|${idPartLocal}|${oldHsdIso}` : '';
+        const newRedKey = (idPartLocal && hsdIso) ? `red|${idPartLocal}|${hsdIso}` : '';
+        const oldGreenKey = (idPartLocal && editRec.isReturnable && editRec.oldRetIso) ? `green|${idPartLocal}|${editRec.oldHsdIso || editRec.oldRetIso}` : '';
+        const newGreenKey = (idPartLocal && hasReturn && retIso) ? `green|${idPartLocal}|${hsdIso || retIso}` : '';
 
-        google.script.run
-          .withSuccessHandler((res) => {
-            setFormSavingState(false);
-            if (reqEpoch !== state.authEpoch) return;
-            if (!res || !res.ok || !res.record) {
-              el.formErrorText.textContent = (res && res.message) || 'Không thể cập nhật sản phẩm trên Google Sheets.';
-              el.formErrorAlert.classList.remove('hidden');
-              return;
-            }
+        const hasOldRedBt = Number(editRec.oldBaoTruocDays || 0) > 0;
+        const hasOldGreenBt = Boolean(oldGreenKey && (state.baoTruocMap || {})[oldGreenKey]);
+        const needsRedBtUpdate = !sameBt || (hasOldRedBt && !sameHsd);
+        const needsGreenBtUpdate = hasOldGreenBt && (!sameHsd || !sameRet || !hasReturn);
+        const skipBaoTruoc = !needsRedBtUpdate && !needsGreenBtUpdate;
 
-            const oldId = res.oldRecordId || editRec.id;
-            const prevIdx = state.history.findIndex(r => r.id === oldId || r.id === editRec.id);
-            if (res.movedSheet) {
-              state.history = state.history.filter(r => r.id !== oldId && r.id !== editRec.id);
-              state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== oldId && ev.recordId !== editRec.id);
-              shiftRowIdsAfterDelete_(oldId);
-              if (prevIdx >= 0 && prevIdx <= state.history.length) {
-                state.history.splice(prevIdx, 0, res.record);
-              } else {
-                state.history.unshift(res.record);
-              }
-              (res.calendarEvents || []).forEach(ev => state.calendarEvents.push(ev));
-            } else {
-              if (prevIdx >= 0) state.history[prevIdx] = res.record;
-              else state.history.unshift(res.record);
-              state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== oldId && ev.recordId !== editRec.id);
-              (res.calendarEvents || []).forEach(ev => state.calendarEvents.push(ev));
-            }
+        const editPayload = {
+          category: chosenCat,
+          hsdIso: hsdIso,
+          returnDays: rawReturn,
+          skipBaoTruoc: skipBaoTruoc
+        };
+        if (state.user && state.user.userId) {
+          editPayload.userIdHint = state.user.userId;
+        }
+        if (needsRedBtUpdate) {
+          editPayload.baoTruocDays = btDaysForm > 0 ? String(btDaysForm) : '';
+        }
 
-            // Đồng bộ cập nhật tab Bao_Truoc cục bộ (khi đổi số ngày báo trước, HSD hoặc bỏ Xuất trả)
-            const idPart = normalizeComparableCode_(res.record.barcode) || normalizeComparableName_(res.record.name);
-            const btMap = state.baoTruocMap || {};
-            let btChanged = false;
-            if (idPart) {
-              const oldHsdIso = editRec.oldHsdIso || '';
-              const oldRedKey = oldHsdIso ? `red|${idPart}|${oldHsdIso}` : '';
-              const newRedKey = `red|${idPart}|${hsdIso}`;
-              const tok = getAuthToken();
+        enqueueOptimisticEdit_({
+          recordId: editRec.id,
+          editRec: Object.assign({}, editRec),
+          payload: editPayload,
+          meta: {
+            barcode: editRec.barcode || '',
+            name: editRec.name || '',
+            hsdDisplay: editRec.hsdDisplay || ''
+          },
+          chosenCat: chosenCat,
+          hsdIso: hsdIso,
+          hsdDisplay: hsdDisplay,
+          retIso: retIso,
+          retDisplay: retDisplay,
+          hasReturn: hasReturn,
+          parsedReturn: parsedReturn,
+          btDaysForm: btDaysForm,
+          idPart: idPartLocal,
+          oldHsdIso: oldHsdIso,
+          oldRedKey: oldRedKey,
+          newRedKey: newRedKey,
+          oldGreenKey: oldGreenKey,
+          newGreenKey: newGreenKey,
+          needsRedBtUpdate: needsRedBtUpdate,
+          needsGreenBtUpdate: needsGreenBtUpdate,
+          skipBaoTruoc: skipBaoTruoc
+        });
 
-              if (res.baoTruocUpdate && typeof res.baoTruocUpdate === 'object') {
-                if (res.baoTruocUpdate.oldKey && res.baoTruocUpdate.oldKey !== res.baoTruocUpdate.itemKey) {
-                  delete btMap[res.baoTruocUpdate.oldKey];
-                  btChanged = true;
-                }
-                if (res.baoTruocUpdate.removed) {
-                  if (res.baoTruocUpdate.oldKey && btMap[res.baoTruocUpdate.oldKey]) {
-                    delete btMap[res.baoTruocUpdate.oldKey];
-                  }
-                  if (res.baoTruocUpdate.itemKey && btMap[res.baoTruocUpdate.itemKey]) {
-                    delete btMap[res.baoTruocUpdate.itemKey];
-                  }
-                  btChanged = true;
-                } else if (res.baoTruocUpdate.itemKey && res.baoTruocUpdate.entry) {
-                  btMap[res.baoTruocUpdate.itemKey] = res.baoTruocUpdate.entry;
-                  btChanged = true;
-                }
-              } else {
-                const prevEntry = (oldRedKey && btMap[oldRedKey]) || btMap[newRedKey] || null;
-                if (oldRedKey && oldRedKey !== newRedKey && btMap[oldRedKey]) {
-                  delete btMap[oldRedKey];
-                  if (tok) google.script.run.saveBaoTruocItem(tok, oldRedKey, 0, '');
-                  btChanged = true;
-                }
-                if (btDaysForm > 0) {
-                  const newNotifyIso = subtractDaysIso(hsdIso, btDaysForm);
-                  const keepSt = (prevEntry && prevEntry.notifyDateIso === newNotifyIso) ? (prevEntry.status || '') : '';
-                  btMap[newRedKey] = { days: btDaysForm, notifyDateIso: newNotifyIso, updatedAt: '', status: keepSt };
-                  if (tok) google.script.run.saveBaoTruocItem(tok, newRedKey, btDaysForm, newNotifyIso, keepSt);
-                  btChanged = true;
-                } else {
-                  if (btMap[newRedKey]) {
-                    delete btMap[newRedKey];
-                    if (tok) google.script.run.saveBaoTruocItem(tok, newRedKey, 0, '');
-                    btChanged = true;
-                  }
-                }
-              }
-
-              if (editRec.isReturnable && editRec.oldRetIso) {
-                const oldGreenKey = `green|${idPart}|${editRec.oldHsdIso || editRec.oldRetIso}`;
-                if (btMap[oldGreenKey]) {
-                  const oldG = btMap[oldGreenKey];
-                  delete btMap[oldGreenKey];
-                  if (hasReturn && oldG.days > 0) {
-                    const newGreenKey = `green|${idPart}|${hsdIso || retIso}`;
-                    const newGNotify = subtractDaysIso(retIso, oldG.days);
-                    btMap[newGreenKey] = {
-                      days: oldG.days,
-                      notifyDateIso: newGNotify,
-                      updatedAt: '',
-                      status: (oldG.notifyDateIso === newGNotify) ? (oldG.status || '') : ''
-                    };
-                  }
-                  btChanged = true;
-                }
-              }
-            }
-            if (btChanged) {
-              state.baoTruocMap = btMap;
-              const uid = state.user ? state.user.userId : '';
-              if (uid) saveLocalBaoTruocMap_(uid, btMap);
-            }
-
-            const prod = findProductFast_(res.record.barcode);
-            if (prod) {
-              prod.category = chosenCat;
-              prod.latestHsd = hsdDisplay;
-              prod.returnDays = hasReturn ? parsedReturn : null;
-            }
-
-            state.editingRecord = null;
-            state.selectedProduct = null;
-            el.viewForm.classList.add('hidden');
-            renderNavigation();
-            scheduleSaveUserSnapshot_();
-            scheduleBackgroundCalendarSync();
-            showToast(`Đã cập nhật "${res.record.name}"!`);
-          })
-          .withFailureHandler((err) => {
-            setFormSavingState(false);
-            if (reqEpoch !== state.authEpoch) return;
-            el.formErrorText.textContent = 'Lỗi cập nhật Google Sheets: ' + ((err && err.message) || err);
-            el.formErrorAlert.classList.remove('hidden');
-          })
-          .updateHsdRecord(
-            getAuthToken(),
-            editRec.id,
-            {
-              category: chosenCat,
-              hsdIso: hsdIso,
-              returnDays: rawReturn,
-              baoTruocDays: btDaysForm > 0 ? String(btDaysForm) : ''
-            },
-            {
-              barcode: editRec.barcode || '',
-              name: editRec.name || '',
-              hsdDisplay: editRec.hsdDisplay || ''
-            }
-          );
+        state.editingRecord = null;
+        state.selectedProduct = null;
+        el.viewForm.classList.add('hidden');
+        renderNavigation();
+        showToast(`Đã cập nhật "${editRec.name}" — đang lưu nền...`, false, 1600);
         return;
       }
 
@@ -2471,7 +2404,7 @@
       showToast(`Đã thêm "${payload.name}" — đang lưu nền...`, false, 1800);
     });
 
-    // ==================== HÀNG ĐỢI LƯU NỀN TỨC THÌ (PHƯƠNG ÁN 3) ====================
+    // ==================== HÀNG ĐỢI LƯU NỀN TỨC THÌ (THÊM MỚI & SỬA TUẦN TỰ) ====================
     const bgSaveQueue = {
       pending: [],
       inFlight: [],
@@ -2480,8 +2413,29 @@
       showDoneBanner: false
     };
 
+    const bgEditQueue = {
+      pending: [],
+      inFlight: null,
+      alerts: []
+    };
+
+    function hasPendingBgEdits_() {
+      return bgEditQueue.pending.length > 0 || bgEditQueue.inFlight !== null;
+    }
+
+    function isRecordPendingEdit_(recordId) {
+      const rid = String(recordId || '').trim();
+      if (!rid) return false;
+      if (bgEditQueue.inFlight && bgEditQueue.inFlight.recordId === rid) return true;
+      return bgEditQueue.pending.some(j => j.recordId === rid);
+    }
+
     function hasPendingBgSaves_() {
-      return bgSaveQueue.pending.length > 0 || bgSaveQueue.inFlight.length > 0;
+      return bgSaveQueue.pending.length > 0 || bgSaveQueue.inFlight.length > 0 || hasPendingBgEdits_();
+    }
+
+    function getTotalPendingBgCount_() {
+      return bgSaveQueue.pending.length + bgSaveQueue.inFlight.length + bgEditQueue.pending.length + (bgEditQueue.inFlight ? 1 : 0);
     }
 
     function resetBgSaveQueue_() {
@@ -2493,6 +2447,9 @@
         clearTimeout(bgSaveQueue.doneBannerTimer);
         bgSaveQueue.doneBannerTimer = null;
       }
+      bgEditQueue.pending = [];
+      bgEditQueue.inFlight = null;
+      bgEditQueue.alerts = [];
       renderBgSyncUI_();
     }
 
@@ -2650,6 +2607,365 @@
       renderBgSyncUI_();
     }
 
+    function applyOptimisticEditToState_(job) {
+      const recIdx = state.history.findIndex(r => r.id === job.recordId);
+      const existingRec = recIdx >= 0 ? state.history[recIdx] : job.editRec;
+      const existingEvs = state.calendarEvents.filter(ev => ev.recordId === job.recordId);
+
+      job.prevRecord = existingRec ? Object.assign({}, existingRec) : null;
+      job.prevEvents = existingEvs.map(ev => Object.assign({}, ev));
+
+      const btMap = state.baoTruocMap || {};
+      const btTouchKeys = [job.oldRedKey, job.newRedKey, job.oldGreenKey, job.newGreenKey].filter(Boolean);
+      const seenBtSnap = {};
+      job.prevBtSnapshots = [];
+      btTouchKeys.forEach(k => {
+        if (seenBtSnap[k]) return;
+        seenBtSnap[k] = true;
+        job.prevBtSnapshots.push({
+          key: k,
+          existed: Object.prototype.hasOwnProperty.call(btMap, k),
+          entry: btMap[k] ? Object.assign({}, btMap[k]) : null
+        });
+      });
+
+      const prod = findProductFast_(existingRec.barcode);
+      job.prevProdSnapshot = prod ? {
+        barcode: prod.barcode,
+        category: prod.category,
+        latestHsd: prod.latestHsd,
+        returnDays: prod.returnDays
+      } : null;
+
+      const prevGreenSt = existingRec.greenStatus || '';
+      const prevRedSt = existingRec.redStatus || '';
+      const optGreenSt = job.hasReturn ? (job.editRec.isReturnable ? prevGreenSt : '') : '';
+      const optRecord = Object.assign({}, existingRec, {
+        category: job.chosenCat,
+        hsdDisplay: job.hsdDisplay,
+        returnDays: job.hasReturn ? job.parsedReturn : null,
+        retDisplay: job.retDisplay,
+        isReturnable: job.hasReturn,
+        targetSheet: job.hasReturn ? 'Xuất trả' : 'Ko Xuất trả',
+        greenStatus: optGreenSt,
+        redStatus: prevRedSt,
+        _pendingSync: true
+      });
+
+      if (recIdx >= 0) state.history[recIdx] = optRecord;
+      else state.history.unshift(optRecord);
+
+      state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== job.recordId);
+      if (job.hasReturn) {
+        state.calendarEvents.push({
+          eventId: job.recordId + '__green',
+          recordId: job.recordId,
+          barcode: optRecord.barcode || '',
+          name: optRecord.name || '',
+          category: job.chosenCat,
+          type: 'green',
+          dateIso: job.retIso,
+          dateDisplay: job.retDisplay,
+          hsdIso: job.hsdIso,
+          hsdDisplay: job.hsdDisplay,
+          hsdShort: job.hsdDisplay.slice(0, 5),
+          retDisplay: job.retDisplay,
+          returnDays: job.parsedReturn,
+          note: '',
+          status: optGreenSt,
+          _pendingSync: true
+        });
+      }
+      state.calendarEvents.push({
+        eventId: job.recordId + '__red',
+        recordId: job.recordId,
+        barcode: optRecord.barcode || '',
+        name: optRecord.name || '',
+        category: job.chosenCat,
+        type: 'red',
+        dateIso: job.hsdIso,
+        dateDisplay: job.hsdDisplay,
+        hsdIso: job.hsdIso,
+        hsdDisplay: job.hsdDisplay,
+        hsdShort: job.hsdDisplay.slice(0, 5),
+        retDisplay: job.retDisplay,
+        returnDays: job.hasReturn ? job.parsedReturn : 0,
+        note: '',
+        status: prevRedSt,
+        _pendingSync: true
+      });
+
+      let btChanged = false;
+      if (job.needsRedBtUpdate && job.idPart) {
+        const prevEntry = (job.oldRedKey && btMap[job.oldRedKey]) || (job.newRedKey && btMap[job.newRedKey]) || null;
+        if (job.oldRedKey && job.oldRedKey !== job.newRedKey && btMap[job.oldRedKey]) {
+          delete btMap[job.oldRedKey];
+          btChanged = true;
+        }
+        if (job.btDaysForm > 0 && job.newRedKey) {
+          const newNotifyIso = subtractDaysIso(job.hsdIso, job.btDaysForm);
+          const keepSt = (prevEntry && prevEntry.notifyDateIso === newNotifyIso) ? (prevEntry.status || '') : '';
+          btMap[job.newRedKey] = { days: job.btDaysForm, notifyDateIso: newNotifyIso, updatedAt: '', status: keepSt };
+          btChanged = true;
+        } else if (job.newRedKey && btMap[job.newRedKey]) {
+          delete btMap[job.newRedKey];
+          btChanged = true;
+        }
+      }
+      if (job.needsGreenBtUpdate && job.oldGreenKey && btMap[job.oldGreenKey]) {
+        const oldG = btMap[job.oldGreenKey];
+        delete btMap[job.oldGreenKey];
+        if (job.hasReturn && job.newGreenKey && oldG.days > 0) {
+          const newGNotify = subtractDaysIso(job.retIso, oldG.days);
+          btMap[job.newGreenKey] = {
+            days: oldG.days,
+            notifyDateIso: newGNotify,
+            updatedAt: '',
+            status: (oldG.notifyDateIso === newGNotify) ? (oldG.status || '') : ''
+          };
+        }
+        btChanged = true;
+      }
+      if (btChanged) {
+        state.baoTruocMap = btMap;
+        const uid = state.user ? state.user.userId : '';
+        if (uid) saveLocalBaoTruocMap_(uid, btMap);
+      }
+
+      if (prod) {
+        prod.category = job.chosenCat;
+        prod.latestHsd = job.hsdDisplay;
+        prod.returnDays = job.hasReturn ? job.parsedReturn : null;
+      }
+    }
+
+    function rollbackOptimisticEdit_(job) {
+      if (!job) return;
+      if (job.prevRecord) {
+        const idx = state.history.findIndex(r => r.id === job.recordId || r.id === job.prevRecord.id);
+        if (idx >= 0) state.history[idx] = Object.assign({}, job.prevRecord);
+        else state.history.unshift(Object.assign({}, job.prevRecord));
+      }
+      if (Array.isArray(job.prevEvents)) {
+        state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== job.recordId);
+        job.prevEvents.forEach(ev => state.calendarEvents.push(Object.assign({}, ev)));
+      }
+      if (Array.isArray(job.prevBtSnapshots) && job.prevBtSnapshots.length > 0) {
+        const btMap = state.baoTruocMap || {};
+        job.prevBtSnapshots.forEach(snap => {
+          if (snap.existed && snap.entry) btMap[snap.key] = Object.assign({}, snap.entry);
+          else delete btMap[snap.key];
+        });
+        state.baoTruocMap = btMap;
+        const uid = state.user ? state.user.userId : '';
+        if (uid) saveLocalBaoTruocMap_(uid, btMap);
+      }
+      if (job.prevProdSnapshot) {
+        const prod = findProductFast_(job.prevProdSnapshot.barcode);
+        if (prod) {
+          prod.category = job.prevProdSnapshot.category;
+          prod.latestHsd = job.prevProdSnapshot.latestHsd;
+          prod.returnDays = job.prevProdSnapshot.returnDays;
+        }
+      }
+    }
+
+    function commitOptimisticEdit_(job, res) {
+      const oldId = res.oldRecordId || job.recordId;
+      const prevIdx = state.history.findIndex(r => r.id === oldId || r.id === job.recordId);
+      if (res.movedSheet) {
+        state.history = state.history.filter(r => r.id !== oldId && r.id !== job.recordId);
+        state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== oldId && ev.recordId !== job.recordId);
+        shiftRowIdsAfterDelete_(oldId);
+        if (prevIdx >= 0 && prevIdx <= state.history.length) {
+          state.history.splice(prevIdx, 0, res.record);
+        } else {
+          state.history.unshift(res.record);
+        }
+        (res.calendarEvents || []).forEach(ev => state.calendarEvents.push(ev));
+      } else {
+        if (prevIdx >= 0) state.history[prevIdx] = res.record;
+        else state.history.unshift(res.record);
+        state.calendarEvents = state.calendarEvents.filter(ev => ev.recordId !== oldId && ev.recordId !== job.recordId);
+        (res.calendarEvents || []).forEach(ev => state.calendarEvents.push(ev));
+      }
+
+      if (!job.skipBaoTruoc) {
+        const btMap = state.baoTruocMap || {};
+        let btChanged = false;
+        if (res.baoTruocUpdate && typeof res.baoTruocUpdate === 'object') {
+          if (res.baoTruocUpdate.oldKey && res.baoTruocUpdate.oldKey !== res.baoTruocUpdate.itemKey && btMap[res.baoTruocUpdate.oldKey]) {
+            delete btMap[res.baoTruocUpdate.oldKey];
+            btChanged = true;
+          }
+          if (res.baoTruocUpdate.removed) {
+            if (res.baoTruocUpdate.oldKey) delete btMap[res.baoTruocUpdate.oldKey];
+            if (res.baoTruocUpdate.itemKey) delete btMap[res.baoTruocUpdate.itemKey];
+            btChanged = true;
+          } else if (res.baoTruocUpdate.itemKey && res.baoTruocUpdate.entry) {
+            btMap[res.baoTruocUpdate.itemKey] = res.baoTruocUpdate.entry;
+            btChanged = true;
+          }
+        } else if (job.needsRedBtUpdate) {
+          const tok = getAuthToken();
+          if (job.oldRedKey && job.oldRedKey !== job.newRedKey && tok) {
+            google.script.run.saveBaoTruocItem(tok, job.oldRedKey, 0, '');
+          }
+          if (job.btDaysForm > 0 && job.newRedKey && tok) {
+            const ent = btMap[job.newRedKey];
+            if (ent) google.script.run.saveBaoTruocItem(tok, job.newRedKey, ent.days, ent.notifyDateIso, ent.status || '');
+          } else if (job.newRedKey && tok) {
+            google.script.run.saveBaoTruocItem(tok, job.newRedKey, 0, '');
+          }
+        }
+        if (btChanged) {
+          state.baoTruocMap = btMap;
+          const uid = state.user ? state.user.userId : '';
+          if (uid) saveLocalBaoTruocMap_(uid, btMap);
+        }
+      }
+
+      scheduleSaveUserSnapshot_();
+      scheduleBackgroundCalendarSync();
+    }
+
+    function pushBgEditAlert_(type, job, message) {
+      const alertId = 'ealert_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+      bgEditQueue.alerts.unshift({
+        id: alertId,
+        type: type,
+        job: job,
+        message: message
+      });
+      triggerAlertVibration_();
+      renderBgSyncUI_();
+    }
+
+    function enqueueOptimisticEdit_(jobData) {
+      const job = Object.assign({}, jobData, {
+        reqEpoch: state.authEpoch,
+        retryCount: 0
+      });
+      applyOptimisticEditToState_(job);
+      bgEditQueue.pending.push(job);
+      bgSaveQueue.showDoneBanner = false;
+      if (bgSaveQueue.doneBannerTimer) {
+        clearTimeout(bgSaveQueue.doneBannerTimer);
+        bgSaveQueue.doneBannerTimer = null;
+      }
+      renderBgSyncUI_();
+      kickBgQueues_();
+    }
+
+    function kickBgQueues_() {
+      if (bgEditQueue.inFlight !== null || bgSaveQueue.inFlight.length > 0) {
+        renderBgSyncUI_();
+        return;
+      }
+      if (bgEditQueue.pending.length > 0) {
+        processBgEditQueue_();
+      } else if (bgSaveQueue.pending.length > 0) {
+        processBgSaveQueue_();
+      } else {
+        renderBgSyncUI_();
+      }
+    }
+
+    function finishBgOpsAndContinue_(hadSuccess) {
+      if (bgEditQueue.pending.length > 0) {
+        processBgEditQueue_();
+        return;
+      }
+      if (bgSaveQueue.pending.length > 0) {
+        processBgSaveQueue_();
+        return;
+      }
+      if (hadSuccess) {
+        bgSaveQueue.showDoneBanner = true;
+        renderBgSyncUI_();
+        if (bgSaveQueue.doneBannerTimer) clearTimeout(bgSaveQueue.doneBannerTimer);
+        bgSaveQueue.doneBannerTimer = setTimeout(() => {
+          bgSaveQueue.showDoneBanner = false;
+          renderBgSyncUI_();
+        }, 2000);
+      } else {
+        renderBgSyncUI_();
+      }
+    }
+
+    function processBgEditQueue_() {
+      if (bgEditQueue.inFlight !== null || bgSaveQueue.inFlight.length > 0 || bgEditQueue.pending.length === 0) {
+        renderBgSyncUI_();
+        return;
+      }
+      const token = getAuthToken();
+      if (!token) {
+        bgEditQueue.pending = [];
+        renderBgSyncUI_();
+        return;
+      }
+
+      const job = bgEditQueue.pending.shift();
+      const jobEpoch = job.reqEpoch;
+      bgEditQueue.inFlight = job;
+      renderBgSyncUI_();
+
+      google.script.run
+        .withSuccessHandler((res) => {
+          if (jobEpoch !== state.authEpoch) {
+            bgEditQueue.inFlight = null;
+            return;
+          }
+          bgEditQueue.inFlight = null;
+          let okNow = false;
+          if (res && res.ok && res.record) {
+            commitOptimisticEdit_(job, res);
+            okNow = true;
+          } else {
+            rollbackOptimisticEdit_(job);
+            const rejectMsg = (res && res.message) || 'Không thể cập nhật sản phẩm trên Google Sheets.';
+            pushBgEditAlert_('rejected', job, rejectMsg);
+            showToast(`Đã hoàn tác "${job.meta.name}": ${rejectMsg}`, true, 4800);
+          }
+
+          if (!state.editingRecord && (state.activeTab !== 'scan' || state.scanStep !== 'form')) {
+            renderNavigation();
+          } else {
+            updateNotificationIndicators();
+            updateBaoTruocNavBadge_();
+          }
+          finishBgOpsAndContinue_(okNow);
+        })
+        .withFailureHandler((err) => {
+          if (jobEpoch !== state.authEpoch) {
+            bgEditQueue.inFlight = null;
+            return;
+          }
+          bgEditQueue.inFlight = null;
+          const rawErr = (err && err.message) ? err.message : String(err || '');
+          if ((job.retryCount || 0) < 1) {
+            job.retryCount = (job.retryCount || 0) + 1;
+            bgEditQueue.pending.unshift(job);
+            renderBgSyncUI_();
+            setTimeout(() => {
+              if (jobEpoch === state.authEpoch) kickBgQueues_();
+            }, 1200);
+            return;
+          }
+          rollbackOptimisticEdit_(job);
+          pushBgEditAlert_('network', job, 'Mất kết nối hoặc máy chủ bận: ' + rawErr);
+          showToast(`Lỗi lưu sửa "${job.meta.name}" — bấm "Thử lưu lại" ở thanh đỏ.`, true, 4800);
+          if (!state.editingRecord && (state.activeTab !== 'scan' || state.scanStep !== 'form')) {
+            renderNavigation();
+          } else {
+            updateNotificationIndicators();
+            updateBaoTruocNavBadge_();
+          }
+          finishBgOpsAndContinue_(false);
+        })
+        .updateHsdRecord(token, job.recordId, job.payload, job.meta);
+    }
+
     function renderBgSyncUI_() {
       const wrap = document.getElementById('bgSyncBarWrap');
       const statusBar = document.getElementById('bgSyncStatusBar');
@@ -2661,8 +2977,12 @@
       const alertList = document.getElementById('bgSyncAlertList');
       if (!wrap || !statusBar || !alertPanel) return;
 
-      const totalActive = bgSaveQueue.pending.length + bgSaveQueue.inFlight.length;
-      const hasAlerts = bgSaveQueue.alerts.length > 0;
+      const activeSaves = bgSaveQueue.pending.length + bgSaveQueue.inFlight.length;
+      const activeEdits = bgEditQueue.pending.length + (bgEditQueue.inFlight ? 1 : 0);
+      const totalActive = activeSaves + activeEdits;
+      const allAlerts = bgEditQueue.alerts.map(a => Object.assign({ kind: 'edit' }, a))
+        .concat(bgSaveQueue.alerts.map(a => Object.assign({ kind: 'save' }, a)));
+      const hasAlerts = allAlerts.length > 0;
       const showStatus = totalActive > 0 || bgSaveQueue.showDoneBanner;
 
       wrap.classList.toggle('hidden', !showStatus && !hasAlerts);
@@ -2670,7 +2990,13 @@
       if (totalActive > 0) {
         statusBar.className = 'px-3.5 py-1.5 text-[11px] font-semibold flex items-center justify-between gap-2 border-b bg-blue-600 text-white border-blue-700 transition';
         if (statusIcon) statusIcon.innerHTML = '<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i>';
-        if (statusText) statusText.textContent = 'Đang đồng bộ nền lên Google Sheets...';
+        if (statusText) {
+          statusText.textContent = (activeEdits > 0 && activeSaves === 0)
+            ? 'Đang lưu thay đổi lên Google Sheets...'
+            : (activeEdits > 0 && activeSaves > 0)
+              ? 'Đang đồng bộ thêm & sửa lên Google Sheets...'
+              : 'Đang đồng bộ nền lên Google Sheets...';
+        }
         if (queueCount) {
           queueCount.className = 'shrink-0 font-mono text-[10px] px-2 py-0.5 rounded-full bg-white/20 text-white';
           queueCount.textContent = `${totalActive} mã`;
@@ -2691,22 +3017,24 @@
 
       if (hasAlerts) {
         alertPanel.classList.remove('hidden');
-        if (alertTitle) alertTitle.textContent = `Có ${bgSaveQueue.alerts.length} sản phẩm chưa lưu được (đã tự gỡ)`;
+        if (alertTitle) alertTitle.textContent = `Có ${allAlerts.length} sản phẩm chưa lưu được (đã tự hoàn tác)`;
         if (alertList) {
-          alertList.innerHTML = bgSaveQueue.alerts.map(a => {
+          alertList.innerHTML = allAlerts.map(a => {
             const j = a.job;
             const isNet = a.type === 'network';
+            const displayName = a.kind === 'edit' ? (j.meta.name || j.editRec.name || '') : (j.payload.name || '');
+            const tagLabel = a.kind === 'edit' ? '<span class="inline-block mr-1 px-1 py-0.2 rounded bg-blue-100 text-[#1a73e8] text-[9px] font-bold">SỬA</span>' : '';
             return `
               <div class="bg-white/95 text-rose-950 rounded-xl p-2.5 text-[11px] space-y-1.5 shadow-sm">
-                <div class="font-bold text-rose-800 leading-snug">${escapeHtml(j.payload.name)} <span class="font-mono font-normal text-rose-600">(HSD: ${escapeHtml(j.hsdDisplay)})</span></div>
+                <div class="font-bold text-rose-800 leading-snug">${tagLabel}${escapeHtml(displayName)} <span class="font-mono font-normal text-rose-600">(HSD: ${escapeHtml(j.hsdDisplay)})</span></div>
                 <div class="text-rose-700 leading-snug">${escapeHtml(a.message)}</div>
                 <div class="flex items-center gap-1.5 pt-0.5">
                   ${isNet ? `
-                    <button data-retry-alert="${escapeHtml(a.id)}" type="button" class="btn-bg-alert-retry px-2.5 py-1 rounded-lg bg-[#1a73e8] text-white text-[10px] font-bold">Thử lưu lại</button>
+                    <button data-retry-alert="${escapeHtml(a.id)}" data-alert-kind="${a.kind}" type="button" class="btn-bg-alert-retry px-2.5 py-1 rounded-lg bg-[#1a73e8] text-white text-[10px] font-bold">Thử lưu lại</button>
                   ` : `
-                    <button data-edit-alert="${escapeHtml(a.id)}" type="button" class="btn-bg-alert-edit px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold">Mở lại để sửa</button>
+                    <button data-edit-alert="${escapeHtml(a.id)}" data-alert-kind="${a.kind}" type="button" class="btn-bg-alert-edit px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold">Mở lại để sửa</button>
                   `}
-                  <button data-dismiss-alert="${escapeHtml(a.id)}" type="button" class="btn-bg-alert-dismiss px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[10px] font-semibold">Đã hiểu</button>
+                  <button data-dismiss-alert="${escapeHtml(a.id)}" data-alert-kind="${a.kind}" type="button" class="btn-bg-alert-dismiss px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[10px] font-semibold">Đã hiểu</button>
                 </div>
               </div>
             `;
@@ -2715,7 +3043,8 @@
           alertList.querySelectorAll('.btn-bg-alert-dismiss').forEach(btn => {
             btn.addEventListener('click', () => {
               const id = btn.dataset.dismissAlert;
-              bgSaveQueue.alerts = bgSaveQueue.alerts.filter(x => x.id !== id);
+              if (btn.dataset.alertKind === 'edit') bgEditQueue.alerts = bgEditQueue.alerts.filter(x => x.id !== id);
+              else bgSaveQueue.alerts = bgSaveQueue.alerts.filter(x => x.id !== id);
               renderBgSyncUI_();
             });
           });
@@ -2723,6 +3052,39 @@
           alertList.querySelectorAll('.btn-bg-alert-retry').forEach(btn => {
             btn.addEventListener('click', () => {
               const id = btn.dataset.retryAlert;
+              if (btn.dataset.alertKind === 'edit') {
+                const target = bgEditQueue.alerts.find(x => x.id === id);
+                bgEditQueue.alerts = bgEditQueue.alerts.filter(x => x.id !== id);
+                if (target && target.job) {
+                  enqueueOptimisticEdit_({
+                    recordId: target.job.recordId,
+                    editRec: target.job.editRec,
+                    payload: target.job.payload,
+                    meta: target.job.meta,
+                    chosenCat: target.job.chosenCat,
+                    hsdIso: target.job.hsdIso,
+                    hsdDisplay: target.job.hsdDisplay,
+                    retIso: target.job.retIso,
+                    retDisplay: target.job.retDisplay,
+                    hasReturn: target.job.hasReturn,
+                    parsedReturn: target.job.parsedReturn,
+                    btDaysForm: target.job.btDaysForm,
+                    idPart: target.job.idPart,
+                    oldHsdIso: target.job.oldHsdIso,
+                    oldRedKey: target.job.oldRedKey,
+                    newRedKey: target.job.newRedKey,
+                    oldGreenKey: target.job.oldGreenKey,
+                    newGreenKey: target.job.newGreenKey,
+                    needsRedBtUpdate: target.job.needsRedBtUpdate,
+                    needsGreenBtUpdate: target.job.needsGreenBtUpdate,
+                    skipBaoTruoc: target.job.skipBaoTruoc
+                  });
+                  renderNavigation();
+                } else {
+                  renderBgSyncUI_();
+                }
+                return;
+              }
               const target = bgSaveQueue.alerts.find(x => x.id === id);
               bgSaveQueue.alerts = bgSaveQueue.alerts.filter(x => x.id !== id);
               if (target && target.job) {
@@ -2750,6 +3112,24 @@
           alertList.querySelectorAll('.btn-bg-alert-edit').forEach(btn => {
             btn.addEventListener('click', () => {
               const id = btn.dataset.editAlert;
+              if (btn.dataset.alertKind === 'edit') {
+                const target = bgEditQueue.alerts.find(x => x.id === id);
+                bgEditQueue.alerts = bgEditQueue.alerts.filter(x => x.id !== id);
+                renderBgSyncUI_();
+                if (target && target.job) {
+                  openEditModalForRecord_(
+                    target.job.recordId,
+                    {
+                      hsdDisplay: target.job.hsdDisplay,
+                      returnDays: target.job.payload.returnDays,
+                      category: target.job.chosenCat,
+                      baoTruocDays: target.job.btDaysForm > 0 ? String(target.job.btDaysForm) : ''
+                    },
+                    target.message
+                  );
+                }
+                return;
+              }
               const target = bgSaveQueue.alerts.find(x => x.id === id);
               bgSaveQueue.alerts = bgSaveQueue.alerts.filter(x => x.id !== id);
               renderBgSyncUI_();
@@ -2776,21 +3156,7 @@
     }
 
     function finishBgBatchAndContinue_(hadSuccess) {
-      if (bgSaveQueue.pending.length > 0) {
-        processBgSaveQueue_();
-        return;
-      }
-      if (hadSuccess) {
-        bgSaveQueue.showDoneBanner = true;
-        renderBgSyncUI_();
-        if (bgSaveQueue.doneBannerTimer) clearTimeout(bgSaveQueue.doneBannerTimer);
-        bgSaveQueue.doneBannerTimer = setTimeout(() => {
-          bgSaveQueue.showDoneBanner = false;
-          renderBgSyncUI_();
-        }, 2200);
-      } else {
-        renderBgSyncUI_();
-      }
+      finishBgOpsAndContinue_(hadSuccess);
     }
 
     function sendSingleFallbackJobs_(token, batch, idx, hadSuccessSoFar) {
@@ -2834,7 +3200,7 @@
     }
 
     function processBgSaveQueue_() {
-      if (bgSaveQueue.inFlight.length > 0 || bgSaveQueue.pending.length === 0) {
+      if (bgSaveQueue.inFlight.length > 0 || bgEditQueue.inFlight !== null || bgSaveQueue.pending.length === 0) {
         renderBgSyncUI_();
         return;
       }
@@ -2931,7 +3297,7 @@
     }
 
     function setEventStatus_(recordId, eventType, nextStatus, opts = {}) {
-      if (String(recordId || '').indexOf('TEMP_') === 0) {
+      if (String(recordId || '').indexOf('TEMP_') === 0 || isRecordPendingEdit_(recordId)) {
         showToast('Sản phẩm đang lưu nền lên Google Sheets, vui lòng chờ 1 giây...', false, 1800);
         return false;
       }
@@ -3036,10 +3402,27 @@
           ev.eventId = `${newRecId}__${ev.type}`;
         }
       });
+      bgEditQueue.pending.forEach(j => {
+        const newRid = remapId(j.recordId);
+        if (newRid !== j.recordId) {
+          j.recordId = newRid;
+          if (j.editRec && j.editRec.id) j.editRec.id = remapId(j.editRec.id);
+          if (j.prevRecord && j.prevRecord.id) j.prevRecord.id = remapId(j.prevRecord.id);
+          if (Array.isArray(j.prevEvents)) {
+            j.prevEvents.forEach(ev => {
+              const eRid = remapId(ev.recordId);
+              if (eRid !== ev.recordId) {
+                ev.recordId = eRid;
+                ev.eventId = `${eRid}__${ev.type}`;
+              }
+            });
+          }
+        }
+      });
     }
 
     function deleteRecord(recordId, triggerBtn) {
-      if (String(recordId || '').indexOf('TEMP_') === 0) {
+      if (String(recordId || '').indexOf('TEMP_') === 0 || isRecordPendingEdit_(recordId)) {
         showToast('Sản phẩm đang lưu nền lên Google Sheets, vui lòng chờ 1 giây...', false, 1800);
         return;
       }
@@ -5775,6 +6158,7 @@
     });
     document.getElementById('btnDismissAllBgAlerts')?.addEventListener('click', () => {
       bgSaveQueue.alerts = [];
+      bgEditQueue.alerts = [];
       renderBgSyncUI_();
     });
 
@@ -5787,7 +6171,7 @@
 
     document.getElementById('btnLogout').addEventListener('click', () => {
       if (hasPendingBgSaves_()) {
-        const cnt = bgSaveQueue.pending.length + bgSaveQueue.inFlight.length;
+        const cnt = getTotalPendingBgCount_();
         if (!window.confirm(`Vẫn còn ${cnt} sản phẩm đang lưu nền lên Google Sheets. Bạn chắc chắn muốn đăng xuất ngay?`)) {
           return;
         }
