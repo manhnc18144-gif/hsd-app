@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Quản lý HSD &amp; Xuất trả (v39)</title>
+  <title>Quản lý HSD &amp; Xuất trả (v40)</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script defer src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -4196,19 +4196,12 @@
               ` : ''}
             </div>
             <div class="flex flex-col gap-1 shrink-0">
-              ${isRed ? (
-                hasBt ? `
-                  <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="bao_date" type="button"
-                    class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold transition active:scale-95 ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700 hover:border-slate-500'}">
-                    Báo date
-                  </button>
-                ` : `
-                  <button data-bt-key="${escapeHtml(itemKey)}" type="button" title="Ấn để nhập số ngày báo trước hoặc đánh dấu Báo date"
-                    class="btn-open-bao-truoc px-2.5 py-1 rounded-full border text-[10px] font-semibold transition active:scale-95 ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-700 hover:border-slate-500'}">
-                    Báo date
-                  </button>
-                `
-              ) : isYellow ? `
+              ${isRed ? `
+                <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="het" type="button"
+                  class="btn-status-chk px-3 py-1.5 rounded-full border text-[10px] font-semibold transition active:scale-95 ${isHet ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-rose-200 text-rose-700 hover:border-rose-400'}">
+                  Hết
+                </button>
+              ` : isYellow ? `
                 <button data-bt-toggle-key="${escapeHtml(ev.sourceItemKey || '')}" type="button"
                   class="btn-bt-check-toggle px-2.5 py-1 rounded-full border text-[10px] font-semibold transition active:scale-95 ${isBao ? 'bg-slate-800 border-slate-800 text-white' : 'bg-white border-amber-400 text-amber-900 hover:border-amber-600'}">
                   Báo trước
@@ -4219,12 +4212,6 @@
                   Báo mail
                 </button>
               `}
-              ${isRed ? `
-                <button data-rec-id="${escapeHtml(ev.recordId)}" data-ev-type="red" data-st="het" type="button"
-                  class="btn-status-chk px-2.5 py-1 rounded-full border text-[10px] font-semibold ${isHet ? 'bg-rose-600 border-rose-600 text-white' : 'bg-white border-rose-200 text-rose-700'}">
-                  Hết
-                </button>
-              ` : ''}
             </div>
           </div>
           ${isSortActive ? `
@@ -4950,7 +4937,7 @@
               ${getBaoTruocIconSvg_(22)}
             </div>
             <div class="text-xs font-bold text-slate-800">${state.histFilter === 'pending' ? 'Chưa có sản phẩm báo trước nào đến hạn hôm nay.' : 'Chưa có sản phẩm nào trong mục Báo trước.'}</div>
-            <p class="text-[11px] text-slate-500">Mở một ngày trên <strong>Lịch</strong>, bấm nút <strong>Báo date</strong> của sản phẩm để nhập số ngày báo trước.</p>
+            <p class="text-[11px] text-slate-500">Nhập <strong>Ngày báo trước</strong> khi thêm mới hoặc bấm nút <strong>Sửa</strong> trên thẻ <strong>BÁO DATE</strong> để đặt số ngày báo trước.</p>
           </div>
         `;
         return;
@@ -5687,13 +5674,14 @@
       const ev = baoTruocModalState.ev;
       persistBaoTruocChange_(key, 0, '');
       closeBaoTruocModal_();
-      if (ev && ev.type === 'red' && ev.status === 'bao_date') {
+      const hadLegacyBaoDate = Boolean(ev && ev.type === 'red' && ev.status === 'bao_date');
+      if (hadLegacyBaoDate) {
         const okStatus = setEventStatus_(ev.recordId, ev.type, '', { silentSuccess: true });
         if (!okStatus) renderNavigation();
       } else {
         renderNavigation();
       }
-      showToast('Đã bỏ báo trước & đặt lại nút Báo date');
+      showToast(hadLegacyBaoDate ? 'Đã bỏ báo trước & gỡ gạch ngang cũ' : 'Đã bỏ báo trước');
     });
     document.getElementById('baoTruocForm')?.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -5728,13 +5716,7 @@
       persistBaoTruocChange_(itemKey, days, notifyDateIso);
       closeBaoTruocModal_();
 
-      // Mặc định khi đã nhập ngày báo trước -> luôn chuyển nút Báo date sang trạng thái màu đen ('bao_date')
-      if (ev.type === 'red' && ev.status !== 'bao_date') {
-        const okStatus = setEventStatus_(ev.recordId, ev.type, 'bao_date', { silentSuccess: true });
-        if (!okStatus) renderNavigation();
-      } else {
-        renderNavigation();
-      }
+      renderNavigation();
       showToast(`Đã tạo ô Báo trước vàng (${formatDisplayDate(notifyDateIso)}) & đưa vào tab Báo trước`);
     });
 
